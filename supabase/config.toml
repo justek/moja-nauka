@@ -1,0 +1,7 @@
+# Supabase edge functions configuration
+
+[functions.generate-questions]
+verify_jwt = true
+
+[functions.speak-english]
+verify_jwt = true
