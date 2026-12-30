@@ -45,15 +45,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     setCheckingAdmin(true);
-    supabase
-      .from('admin_users')
-      .select('user_id')
-      .eq('user_id', session.user.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!cancelled) setIsAdmin(Boolean(data));
-        if (!cancelled) setCheckingAdmin(false);
-      });
+    // Tells whether this account is an admin. On a brand-new database the first
+    // account becomes one here, also when it had to confirm its e-mail first.
+    supabase.rpc('try_claim_admin').then(({ data }) => {
+      if (cancelled) return;
+      setIsAdmin(data === true);
+      setCheckingAdmin(false);
+    });
     return () => {
       cancelled = true;
     };
@@ -66,12 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function signUp(email: string, password: string): Promise<string | null> {
-    const { data, error } = await supabase.auth.signUp({ email, password });
+    const { error } = await supabase.auth.signUp({ email, password });
     if (error) return translateAuthError(error.message);
-    // First registered account claims the admin role; later ones no-op.
-    if (data.session) {
-      await supabase.rpc('try_claim_admin');
-    }
     return null;
   }
 
