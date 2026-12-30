@@ -17,8 +17,14 @@ const MODEL = "gpt-4o-mini-tts";
 const VOICE = "coral";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const serviceHeaders = { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey };
+// Projects have a new-style key dictionary, a legacy key, or both. New secret
+// keys are not JWTs and may only be sent in the `apikey` header.
+const serviceKey: string =
+  JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}").default ??
+  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const serviceHeaders: Record<string, string> = serviceKey.startsWith("eyJ")
+  ? { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }
+  : { apikey: serviceKey };
 
 async function recordingUrl(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(`${MODEL}|${VOICE}|${text.toLowerCase()}`);

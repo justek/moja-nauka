@@ -3,5 +3,6 @@
 [functions.generate-questions]
 verify_jwt = true
 
+# Public: students have no accounts. Costs are capped inside the function.
 [functions.speak-english]
-verify_jwt = true
+verify_jwt = false

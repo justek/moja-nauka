@@ -276,6 +276,11 @@ export function resolveVoice(
 
 type StateListener = (speaking: boolean) => void;
 
+/** New publishable keys go only in `apikey`; legacy JWT keys also as a bearer token. */
+export function publicKeyHeaders(key: string): Record<string, string> {
+  return key.startsWith('eyJ') ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
+}
+
 const SPEAK_ENGLISH_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/speak-english`;
 const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
 
@@ -501,10 +506,7 @@ export class TextToSpeechService {
     if (cached) return cached;
     const p = fetch(SPEAK_ENGLISH_URL, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { ...publicKeyHeaders(import.meta.env.VITE_SUPABASE_ANON_KEY), 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: text.trim() }),
     })
       .then(async (res) => {

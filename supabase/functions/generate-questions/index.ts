@@ -27,15 +27,21 @@ ZASADY ABSOLUTNE:
 8. W polu explanation każdego pytania zamkniętego napisz jedno krótkie, proste zdanie wyjaśniające dziecku, dlaczego odpowiedź jest poprawna - tylko na podstawie materiału.
 9. Nie powtarzaj pytań: każde pytanie musi sprawdzać co innego.`;
 
+/** Projects have a new-style key dictionary, a legacy key, or both. */
+function publicKey(): string | undefined {
+  const keys = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") || "{}");
+  return keys.default ?? Deno.env.get("SUPABASE_ANON_KEY");
+}
+
 /** Ask the database, with the caller's own token, whether they are an admin. */
 async function isAdmin(req: Request): Promise<boolean> {
   const authorization = req.headers.get("Authorization");
   const url = Deno.env.get("SUPABASE_URL");
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!authorization || !url || !anonKey) return false;
+  const apikey = publicKey();
+  if (!authorization || !url || !apikey) return false;
   const res = await fetch(`${url}/rest/v1/rpc/is_admin`, {
     method: "POST",
-    headers: { Authorization: authorization, apikey: anonKey, "Content-Type": "application/json" },
+    headers: { Authorization: authorization, apikey, "Content-Type": "application/json" },
     body: "{}",
   });
   return res.ok && (await res.json()) === true;
