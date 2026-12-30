@@ -4,7 +4,7 @@
 
 - Responsive educational web app for Polish primary school children (student-facing learning interface) plus an admin material editor with AI question generation.
 - Admin users are non-technical educators; clarity, independence of editors, and speed are priorities.
-- MVP built with vite-react; backend on Supabase (user has a Supabase project; app connects via Bolt-managed environment variables — do not hardcode keys).
+- MVP built with vite-react; backend on Supabase (app connects via Bolt-managed environment variables — do not hardcode keys).
 
 ## Brand personality & voice
 
@@ -36,12 +36,18 @@
 - Published version stays accessible while edits are in progress; admin shows which methods are currently live to students.
 - Student topic pages dynamically show only available learning methods.
 - AI generation supports "Generate selected activities" plus per-method individual generation; methods can also be authored manually.
-- Supabase: the project uses the `anon` (public) key read from environment variables; acceptable for browser use because access control relies on RLS. Never store, log, or expose the `service_role` key or any literal key values in code or memory.
+- Supabase: project uses the `anon` key from environment variables; access control relies on RLS. Never store, log, or expose the `service_role` key or any literal key values in code or memory.
+- Database (applied migration, verified all checks true):
+  - `public.questions` RLS: admins (via `public.is_admin()`) read all; anon/authenticated read only `status = 'approved'` questions belonging to published topics (`topics.is_published`).
+  - Private Storage bucket `tts-cache` for TTS audio; not public.
+  - `public.tts_usage` table (daily counter, RLS enabled, no anon/authenticated privileges) tracks TTS usage; `public.claim_tts_slot(integer)` is a SECURITY DEFINER function executable only by `service_role` — used to enforce a daily TTS limit.
+  - Migration was applied verbatim with zero changes to app code; site not published.
 
 ## Open questions & assumptions
 
 - Assumption: quiz question editing remains in an AI review section rather than inline in the quiz editor.
-- Assumption: optional image/audio fields are supported in data model but file upload/storage behavior is not specified (possibly Supabase Storage — not confirmed).
+- Assumption: optional image/audio fields are supported in data model; file upload/storage behavior for student materials not specified (TTS audio uses the private `tts-cache` bucket; other media possibly Supabase Storage — not confirmed).
 - Unspecified: exact AI provider/service used for question generation.
-- Unspecified: Supabase schema details, RLS policies, and whether auth is needed beyond anon/public access.
+- Partially unspecified: broader Supabase schema details and full RLS policy set; the `questions` read policy, `tts_usage`, and TTS limit function are now known. Whether admin auth via `is_admin()` maps to authenticated users/jwt claims is not confirmed.
+- Unspecified: how the client calls the TTS limit function (likely via edge function using `service_role`) and what the daily limit value is.
 - Unspecified: accessibility requirements (e.g., WCAG level) beyond general responsiveness.
