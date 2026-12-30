@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, Loader2, Volume2 } from 'lucide-react';
 import { getSubjectByDbValue } from '@/lib/subjects';
 import { buildMaterialSections, loadTopicMaterial, type TopicMaterial } from '@/lib/topicData';
 import { SpeakerButton, useTts } from '@/lib/tts';
-import { englishVocabSet, paragraphSegments, vocabPairSegments } from '@/lib/ttsSegments';
+import { topicVocab, paragraphSegments, vocabPairSegments } from '@/lib/ttsSegments';
 import type { Subject } from '@/lib/types';
 
 type Phase = 'loading' | 'notfound' | 'error' | 'ready';
@@ -22,7 +22,7 @@ export default function MaterialPage({
   const { supported, speak, stop } = useTts();
   const subjectDb: Subject | undefined = material?.topic.subject;
   const vocab = useMemo(
-    () => englishVocabSet(material?.pairs ?? [], subjectDb),
+    () => topicVocab(material?.pairs ?? [], subjectDb),
     [material, subjectDb],
   );
 

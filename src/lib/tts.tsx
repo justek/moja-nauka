@@ -14,58 +14,12 @@ import {
   useState,
 } from 'react';
 import { ChevronDown, Gauge, Pause, Volume2, VolumeX, AlertCircle, RefreshCw } from 'lucide-react';
+import { textLanguage, type SpeechLang, type SpeechSegment } from '@/lib/language';
 import type { Subject } from '@/lib/types';
 
 // ─── Types & settings ───────────────────────────────────────────────────────
 
-export type SpeechLang = 'pl-PL' | 'en-GB' | 'en-US';
-
-export interface SpeechSegment {
-  text: string;
-  lang: SpeechLang;
-}
-
-// Common English words that appear in primary-school sentences but aren't
-// vocabulary items. Used by looksEnglish() to detect fully-English text.
-const COMMON_EN_WORDS = new Set([
-  'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them',
-  'my', 'your', 'his', 'its', 'our', 'their',
-  'a', 'an', 'the',
-  'am', 'is', 'are', 'was', 'were', 'be', 'been',
-  'have', 'has', 'had', 'do', 'does', 'did', 'will', 'can', 'cannot', "can't",
-  'this', 'that', 'these', 'those',
-  'and', 'or', 'but', 'not', 'no',
-  'red', 'blue', 'green', 'yellow', 'black', 'white', 'orange', 'pink', 'big', 'small',
-  'yes', 'no', 'hello', 'hi', 'bye',
-  'what', 'who', 'where', 'when', 'why', 'how',
-  'go', 'goes', 'going', 'went', 'see', 'sees', 'saw', 'say', 'says', 'said',
-  'like', 'likes', 'want', 'wants', 'play', 'plays', 'get', 'gets',
-]);
-
-// Polish diacritical chars that almost never appear in English text.
-const PL_DIACRITIC = /[ąćęłńóśźż]/i;
-
-/**
- * Heuristic: does this text look like English rather than Polish?
- * Returns true if the text contains Polish diacritical chars → definitely Polish.
- * Otherwise checks if a majority of significant words are English-like.
- */
-export function looksEnglish(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  if (PL_DIACRITIC.test(trimmed)) return false;
-  const words = trimmed.split(/[^A-Za-z]+/).filter((w) => w.length > 0);
-  if (words.length === 0) return false;
-  let enScore = 0;
-  for (const w of words) {
-    const lw = w.toLowerCase();
-    if (COMMON_EN_WORDS.has(lw)) enScore += 2;
-    // ASCII-only words without diacritics — likely English in an English subject
-    else if (/^[a-z]+$/i.test(w)) enScore += 1;
-  }
-  // If most words score as English, treat the whole text as English.
-  return enScore >= words.length;
-}
+export type { SpeechLang, SpeechSegment };
 
 export interface TtsSettings {
   readInstructions: boolean;
@@ -113,98 +67,9 @@ export function storeSettings(s: TtsSettings): void {
 
 // ─── Language helpers ───────────────────────────────────────────────────────
 
-/** Which speech language a flashcard/matching side uses for a given subject.
- * For the English subject, detects the language of the actual text rather than
- * blindly assuming front=English, back=Polish — some flashcards are reversed. */
-export function langForSide(subject: Subject | undefined, side: 'front' | 'back'): SpeechLang {
-  if (subject === 'jezyk_angielski') {
-    return side === 'front' ? 'en-GB' : 'pl-PL';
-  }
-  return 'pl-PL';
-}
-
-/** Detect the speech language for a text, considering the subject context.
- * For the English subject, uses looksEnglish() to detect whether a flashcard
- * side or matching item is English or Polish, rather than assuming by side. */
+/** Default language when testing the pronunciation of a word in the panel. */
 export function detectLang(text: string, subject: Subject | undefined): SpeechLang {
-  if (subject !== 'jezyk_angielski') return 'pl-PL';
-  return looksEnglish(text) ? 'en-GB' : 'pl-PL';
-}
-
-/** Base (instruction) language for a subject — Polish for all current subjects. */
-export function baseLangForSubject(subject?: Subject): SpeechLang {
-  void subject;
-  return 'pl-PL';
-}
-
-/**
- * Split mixed-language text into language-tagged speech segments.
- * Known English words (from the topic vocabulary) are spoken with an English
- * voice; everything else uses the base language. Words never get translated.
- */
-export function segmentMixed(
-  text: string,
-  englishVocab: ReadonlySet<string>,
-  baseLang: SpeechLang,
-): SpeechSegment[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-
-  // If the entire text looks like English (no Polish diacritics, mostly
-  // English/common words), speak it all with an English voice instead of
-  // splitting word-by-word. This handles full sentences like "I have a ball."
-  if (baseLang === 'pl-PL' && looksEnglish(trimmed)) {
-    return [{ text: trimmed, lang: 'en-GB' }];
-  }
-
-  if (englishVocab.size === 0) return [{ text: trimmed, lang: baseLang }];
-
-  const escaped = [...englishVocab]
-    .filter((w) => w.trim().length > 0)
-    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  if (escaped.length === 0) return [{ text: trimmed, lang: baseLang }];
-
-  const pattern = new RegExp(`(?<![A-Za-z])(${escaped.join('|')})(?![A-Za-z])`, 'gi');
-  const segments: SpeechSegment[] = [];
-  let lastIdx = 0;
-  let m: RegExpExecArray | null;
-  while ((m = pattern.exec(trimmed)) !== null) {
-    const before = trimmed.slice(lastIdx, m.index);
-    if (before) segments.push({ text: before, lang: baseLang });
-    segments.push({ text: m[0], lang: 'en-GB' });
-    lastIdx = m.index + m[0].length;
-    if (m.index === pattern.lastIndex) pattern.lastIndex++;
-  }
-  const tail = trimmed.slice(lastIdx);
-  if (tail) segments.push({ text: tail, lang: baseLang });
-  return segments.length > 0 ? mergeAdjacent(segments) : [{ text: trimmed, lang: baseLang }];
-}
-
-/** Split a "front – back" pair statement into two language-tagged segments.
- * Each part is language-detected independently so reversed pairs work. */
-export function segmentPairStatement(
-  text: string,
-  frontLang: SpeechLang,
-  backLang: SpeechLang,
-): SpeechSegment[] {
-  const parts = text.split(/\s+[–-]\s+/);
-  if (parts.length === 2) {
-    return [
-      { text: parts[0].trim(), lang: looksEnglish(parts[0]) ? 'en-GB' : frontLang },
-      { text: parts[1].trim(), lang: looksEnglish(parts[1]) ? 'en-GB' : backLang },
-    ].filter((s) => s.text.length > 0);
-  }
-  return [{ text: text.trim(), lang: looksEnglish(text) ? 'en-GB' : frontLang }];
-}
-
-function mergeAdjacent(segs: SpeechSegment[]): SpeechSegment[] {
-  const out: SpeechSegment[] = [];
-  for (const s of segs) {
-    const last = out[out.length - 1];
-    if (last && last.lang === s.lang) last.text += s.text;
-    else out.push({ ...s });
-  }
-  return out;
+  return subject === 'jezyk_angielski' && textLanguage(text) === 'en' ? 'en-GB' : 'pl-PL';
 }
 
 // ─── Voice matching ─────────────────────────────────────────────────────────

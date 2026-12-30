@@ -9,7 +9,7 @@ import { buildMaterialSections, type TopicMaterial } from '@/lib/topicData';
 import { getSubjectByDbValue } from '@/lib/subjects';
 import type { ActivityType, LearningActivity } from '@/lib/activities';
 import { SpeakerButton, useTts } from '@/lib/tts';
-import { englishVocabSet, paragraphSegments, vocabPairSegments } from '@/lib/ttsSegments';
+import { topicVocab, paragraphSegments, vocabPairSegments } from '@/lib/ttsSegments';
 import type { Subject } from '@/lib/types';
 
 /** Exercise types a student can open. */
@@ -161,7 +161,7 @@ function MaterialPreview({ material }: { material: TopicMaterial }) {
   const sections = buildMaterialSections(material);
   const { supported } = useTts();
   const subjectDb: Subject | undefined = material.topic.subject;
-  const vocab = englishVocabSet(material.pairs, subjectDb);
+  const vocab = topicVocab(material.pairs, subjectDb);
   return (
     <main className="px-4 py-8">
       <div className="mb-6 text-center">

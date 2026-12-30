@@ -18,10 +18,9 @@ import {
   flashcardFrontSegments,
   quizOptionSegments,
   quizPromptSegments,
+  topicVocab,
 } from '@/lib/ttsSegments';
 import type { Subject as SubjectType } from '@/lib/types';
-
-const PL_DIACRITIC_TEST = /[ąćęłńóśźż]/i;
 
 type Phase = 'loading' | 'notfound' | 'error' | 'playing' | 'finished';
 
@@ -39,33 +38,13 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
   const [revealed, setRevealed] = useState(false);
   const { supported, settings, stop } = useTts();
   const subject: SubjectType | undefined = loaded?.topic.subject;
-  const vocab = useMemo(
-    () => {
-      if (subject !== 'jezyk_angielski') return new Set<string>();
-      const set = new Set<string>();
-      for (const q of loaded?.questions ?? []) {
-        // Flashcard fronts are English vocabulary items.
-        if (q.type === 'flashcard' && q.prompt.trim()) {
-          for (const w of q.prompt.trim().split(/[^A-Za-z]+/).filter((w) => w.length > 1)) {
-            set.add(w.toLowerCase());
-          }
-        }
-        // MCQ options may contain English words/sentences.
-        for (const opt of q.options ?? []) {
-          for (const w of opt.split(/[^A-Za-z]+/).filter((w) => w.length > 1)) {
-            if (!PL_DIACRITIC_TEST.test(w)) set.add(w.toLowerCase());
-          }
-        }
-        // MCQ prompts may contain English words embedded in Polish.
-        for (const w of q.prompt.split(/[^A-Za-z]+/).filter((w) => w.length > 1)) {
-          if (!PL_DIACRITIC_TEST.test(w)) set.add(w.toLowerCase());
-        }
-      }
-      return set;
-    },
-    [loaded, subject],
-  );
-
+  const vocab = useMemo(() => {
+    const cards = (loaded?.questions ?? []).filter((q) => q.type === 'flashcard');
+    return topicVocab(
+      cards.map((q) => ({ front: q.prompt, back: q.correct_answer })),
+      subject
+    );
+  }, [loaded, subject]);
   useEffect(() => {
     let cancelled = false;
     setPhase('loading');
@@ -341,7 +320,7 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
                       {state === 'wrong' && <X className="h-6 w-6 shrink-0 text-red-500" />}
                       {supported && (
                         <SpeakerButton
-                          segments={quizOptionSegments(option, vocab, subject)}
+                          segments={quizOptionSegments(option, vocab, subject, question.options ?? [])}
                           label="Odsłuchaj odpowiedź"
                           size="sm"
                         />
@@ -368,7 +347,7 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
                       <p className="text-lg font-extrabold text-emerald-700">{question.correct_answer}</p>
                       {supported && (
                         <SpeakerButton
-                          segments={quizOptionSegments(question.correct_answer, vocab, subject)}
+                          segments={quizOptionSegments(question.correct_answer, vocab, subject, question.options ?? [])}
                           label="Wymów poprawną odpowiedź"
                           size="sm"
                         />

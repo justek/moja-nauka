@@ -19,7 +19,7 @@ import { activityPairs, activitySorting, activityStatements, validateActivity, t
 import { loadTopicMaterial, type TopicMaterial } from '@/lib/topicData';
 import { SpeakerButton, useTts } from '@/lib/tts';
 import {
-  englishVocabSet,
+  topicVocab,
   flashcardBackSegments,
   flashcardFrontSegments,
   matchingLeftSegments,
@@ -275,7 +275,7 @@ export function QuizView({
   const [revealed, setRevealed] = useState(false);
   const { supported, settings, speak, stop } = useTts();
   const subject: Subject | undefined = material?.topic.subject;
-  const vocab = useMemo(() => englishVocabSet(material?.pairs ?? [], subject), [material, subject]);
+  const vocab = useMemo(() => topicVocab(material?.pairs ?? [], subject), [material, subject]);
   const autoReadRef = useRef(false);
 
   useEffect(() => {
@@ -477,7 +477,7 @@ export function QuizView({
                       {state === 'wrong' && <X className="h-6 w-6 shrink-0 text-red-500" />}
                       {supported && (
                         <SpeakerButton
-                          segments={quizOptionSegments(option, vocab, subject)}
+                          segments={quizOptionSegments(option, vocab, subject, question.options ?? [])}
                           label="Odsłuchaj odpowiedź"
                           size="sm"
                         />
@@ -502,7 +502,7 @@ export function QuizView({
                       <p className="text-lg font-extrabold text-emerald-700">{question.correct_answer}</p>
                       {supported && (
                         <SpeakerButton
-                          segments={quizOptionSegments(question.correct_answer, vocab, subject)}
+                          segments={quizOptionSegments(question.correct_answer, vocab, subject, question.options ?? [])}
                           label="Wymów poprawną odpowiedź"
                           size="sm"
                         />
@@ -701,7 +701,7 @@ export function TrueFalseView({
   const { supported, settings, speak, stop } = useTts();
   const subject: Subject | undefined = material?.topic.subject;
   const vocab = useMemo(
-    () => englishVocabSet(material?.pairs ?? [], subject),
+    () => topicVocab(material?.pairs ?? [], subject),
     [material, subject],
   );
   const autoReadRef = useRef(false);
@@ -879,7 +879,7 @@ export function SortingView({
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const { supported, settings, speak, stop } = useTts();
   const subject: Subject | undefined = material?.topic.subject;
-  const vocab = useMemo(() => englishVocabSet(material?.pairs ?? [], subject), [material, subject]);
+  const vocab = useMemo(() => topicVocab(material?.pairs ?? [], subject), [material, subject]);
   const autoReadRef = useRef(false);
 
   function restart() {

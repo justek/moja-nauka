@@ -1,114 +1,87 @@
-// Helpers that turn activity content into language-tagged speech segments,
-// aware of the topic subject so English vocabulary uses English voices.
+// Turns activity content into language-tagged speech segments. The language
+// rules themselves live in language.ts.
 
-import {
-  detectLang,
-  langForSide,
-  segmentMixed,
-  segmentPairStatement,
-  baseLangForSubject,
-  type SpeechLang,
-  type SpeechSegment,
-} from '@/lib/tts';
+import { splitByLanguage, textLanguage, type SpeechLang, type SpeechSegment, type TopicVocab } from '@/lib/language';
 import type { Subject } from '@/lib/types';
 
-/** Build the set of known English words for mixed-language segmentation.
- * Includes words from both sides of each pair to handle reversed flashcards. */
-export function englishVocabSet(pairs: ReadonlyArray<{ front: string; back: string }>, subject: Subject | undefined): Set<string> {
-  if (subject !== 'jezyk_angielski') return new Set();
-  const set = new Set<string>();
-  const diacritic = /[ąćęłńóśźż]/i;
-  for (const p of pairs) {
-    for (const side of [p.front, p.back]) {
-      for (const w of side.split(/[^A-Za-z]+/).filter((w) => w.length > 1)) {
-        if (!diacritic.test(w)) set.add(w.toLowerCase());
-      }
+const isEnglish = (subject: Subject | undefined) => subject === 'jezyk_angielski';
+
+/** English and Polish words known from the topic's pairs. */
+export function topicVocab(
+  pairs: ReadonlyArray<{ front: string; back: string }>,
+  subject: Subject | undefined
+): TopicVocab {
+  const english = new Set<string>();
+  const polish = new Set<string>();
+  if (isEnglish(subject)) {
+    const add = (set: Set<string>, text: string) => {
+      for (const w of text.toLowerCase().split(/[^\p{L}']+/u)) if (w.length > 1) set.add(w);
+    };
+    for (const { front, back } of pairs) {
+      // Pairs are "English – Polish", but some topics have them reversed.
+      const reversed = textLanguage(front) === 'pl' && textLanguage(back) !== 'pl';
+      add(english, reversed ? back : front);
+      add(polish, reversed ? front : back);
     }
   }
-  return set;
+  return { english, polish };
 }
 
-/** Segments for a flashcard front — uses side-based language, but overrides
- * to Polish if the text contains Polish diacritics (reversed flashcard). */
+/** Left side of a pair: English unless it is clearly Polish. */
 export function flashcardFrontSegments(text: string, subject: Subject | undefined): SpeechSegment[] {
-  const lang = langForSide(subject, 'front');
-  // If front is supposed to be English but contains Polish diacritics, it's
-  // a reversed flashcard — speak it as Polish instead.
-  const finalLang = lang === 'en-GB' && /[ąćęłńóśźż]/i.test(text) ? 'pl-PL' : lang;
-  return text.trim() ? [{ text: text.trim(), lang: finalLang }] : [];
+  return sideSegments(text, subject, 'en-GB');
 }
 
-/** Segments for a flashcard back — uses side-based language, but overrides
- * to English if the text looks English (reversed flashcard). */
+/** Right side of a pair: Polish unless it is clearly English. */
 export function flashcardBackSegments(text: string, subject: Subject | undefined): SpeechSegment[] {
-  const lang = langForSide(subject, 'back');
-  // If back is supposed to be Polish but contains no Polish diacritics AND
-  // the subject is English, it might be a reversed flashcard with an English
-  // back. Check if it looks English before tagging.
-  const finalLang = lang === 'pl-PL' && subject === 'jezyk_angielski' && detectLang(text, subject) === 'en-GB' ? 'en-GB' : lang;
-  return text.trim() ? [{ text: text.trim(), lang: finalLang }] : [];
+  return sideSegments(text, subject, 'pl-PL');
 }
 
-/** Segments for a matching left item — uses side-based language (front=English). */
-export function matchingLeftSegments(text: string, subject: Subject | undefined): SpeechSegment[] {
-  const lang = langForSide(subject, 'front');
-  return text.trim() ? [{ text: text.trim(), lang }] : [];
+export const matchingLeftSegments = flashcardFrontSegments;
+export const matchingRightSegments = flashcardBackSegments;
+
+function sideSegments(text: string, subject: Subject | undefined, side: SpeechLang, vocab?: TopicVocab): SpeechSegment[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  // A side is normally one language, so only a definite answer overrides it.
+  if (isEnglish(subject) && textLanguage(trimmed, vocab) === null && !/["'„“”‘’]/.test(trimmed)) {
+    return [{ text: trimmed, lang: side }];
+  }
+  return splitByLanguage(trimmed, subject, vocab, side);
 }
 
-/** Segments for a matching right item — uses side-based language (back=Polish). */
-export function matchingRightSegments(text: string, subject: Subject | undefined): SpeechSegment[] {
-  const lang = langForSide(subject, 'back');
-  return text.trim() ? [{ text: text.trim(), lang }] : [];
+/** Quiz question: usually Polish with an English word or a quoted sentence. */
+export function quizPromptSegments(prompt: string, vocab: TopicVocab, subject: Subject | undefined): SpeechSegment[] {
+  return splitByLanguage(prompt, subject, vocab);
 }
 
-/** Segments for a quiz prompt (Polish instruction, may contain English words). */
-export function quizPromptSegments(
-  prompt: string,
-  vocab: ReadonlySet<string>,
-  subject: Subject | undefined,
-): SpeechSegment[] {
-  return segmentMixed(prompt, vocab, baseLangForSubject(subject));
-}
-
-/** Segments for a single quiz answer option (may be Polish or English). */
+/** Quiz answer. The other answers settle words such as "robot". */
 export function quizOptionSegments(
   option: string,
-  vocab: ReadonlySet<string>,
+  vocab: TopicVocab,
   subject: Subject | undefined,
+  allOptions: readonly string[] = []
 ): SpeechSegment[] {
-  return segmentMixed(option, vocab, baseLangForSubject(subject));
+  const langs = allOptions.map((o) => textLanguage(o, vocab));
+  const english = langs.includes('en') && !langs.includes('pl');
+  return splitByLanguage(option, subject, vocab, english ? 'en-GB' : 'pl-PL');
 }
 
-/** Segments for a true/false statement ("front – back"). */
-export function statementSegments(
-  text: string,
-  subject: Subject | undefined,
-  vocab: ReadonlySet<string>,
-): SpeechSegment[] {
-  const baseLang = baseLangForSubject(subject);
-  const segs = segmentPairStatement(text, baseLang, baseLang);
-  // If segmentation fell back to a single segment (no dash), still split
-  // mixed-language words using the vocab set.
-  if (segs.length === 1) return segmentMixed(text, vocab, baseLang);
-  return segs;
+/** True/false statement: a "front – back" pair or a sentence. */
+export function statementSegments(text: string, subject: Subject | undefined, vocab: TopicVocab): SpeechSegment[] {
+  const parts = text.split(/\s+[–—-]\s+/);
+  if (parts.length === 2 && isEnglish(subject)) {
+    return [...sideSegments(parts[0], subject, 'en-GB', vocab), ...sideSegments(parts[1], subject, 'pl-PL', vocab)];
+  }
+  return splitByLanguage(text, subject, vocab);
 }
 
-/** Segments for a Polish paragraph (notes / source content). */
-export function paragraphSegments(text: string, subject: Subject | undefined, vocab?: ReadonlySet<string>): SpeechSegment[] {
-  if (vocab && vocab.size > 0) return segmentMixed(text, vocab, baseLangForSubject(subject));
-  return text.trim() ? [{ text: text.trim(), lang: baseLangForSubject(subject) as SpeechLang }] : [];
+/** Paragraph of notes / source content. */
+export function paragraphSegments(text: string, subject: Subject | undefined, vocab?: TopicVocab): SpeechSegment[] {
+  return splitByLanguage(text, subject, vocab);
 }
 
 /** Segments for a vocab pair in the material view: front then back. */
-export function vocabPairSegments(
-  front: string,
-  back: string,
-  subject: Subject | undefined,
-): SpeechSegment[] {
-  return [
-    ...flashcardFrontSegments(front, subject),
-    ...flashcardBackSegments(back, subject),
-  ];
+export function vocabPairSegments(front: string, back: string, subject: Subject | undefined): SpeechSegment[] {
+  return [...flashcardFrontSegments(front, subject), ...flashcardBackSegments(back, subject)];
 }
-
-export { detectLang, langForSide, baseLangForSubject };
