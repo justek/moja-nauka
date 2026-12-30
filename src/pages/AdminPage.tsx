@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -182,6 +182,9 @@ export default function AdminPage() {
   const [diagOpen, setDiagOpen] = useState(false);
   /** Question being edited: its id, or 'new' for one not saved yet. */
   const [editingQuestion, setEditingQuestion] = useState<string | null>(null);
+
+  const editorRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
 
   // Sign-in form state
   const [email, setEmail] = useState('');
@@ -898,6 +901,11 @@ export default function AdminPage() {
   }
 
   function startNewDraft() {
+    // The form sits below the topic list, so bring it into view.
+    editorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    titleRef.current?.focus({ preventScroll: true });
+    // A new topic is already open: keep what has been typed so far.
+    if (!editing && !draft.id) return;
     setDraft(EMPTY_DRAFT);
     setEditing(false);
     setQuestions([]);
@@ -985,7 +993,7 @@ export default function AdminPage() {
       <main className="mx-auto max-w-5xl space-y-6 px-4 pt-6">
         {notice && (
           <div
-            className={`flex items-start gap-3 rounded-2xl border p-4 text-sm ${
+            className={`sticky top-20 z-10 flex items-start gap-3 rounded-2xl border p-4 text-sm shadow-md ${
               notice.kind === 'ok'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-red-200 bg-red-50 text-red-800'
@@ -1083,7 +1091,7 @@ export default function AdminPage() {
         </section>
 
         {/* Editor */}
-        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+        <section ref={editorRef} className="scroll-mt-24 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
           <h2 className="mb-4 flex items-center gap-2 text-lg font-bold text-stone-800">
             <FileText className="h-5 w-5 text-brand-600" />
             {editing ? 'Edycja tematu' : 'Nowy temat'}
@@ -1120,6 +1128,7 @@ export default function AdminPage() {
             <label className="block sm:col-span-1">
               <span className="mb-1 block text-sm font-semibold text-stone-700">Tytuł tematu</span>
               <input
+                ref={titleRef}
                 value={draft.title}
                 onChange={(e) => updateDraft({ title: e.target.value })}
                 placeholder="np. Zwierzęta w zoo"
