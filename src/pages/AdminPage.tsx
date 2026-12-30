@@ -684,7 +684,7 @@ export default function AdminPage() {
 
   /**
    * Insert questions with ids chosen here, then check they can be read back:
-   * without the 20261230 migration the database hides questions of unpublished
+   * without the 20261230081210 migration the database hides questions of unpublished
    * topics even from administrators.
    */
   async function insertQuestions(
