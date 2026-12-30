@@ -8,6 +8,7 @@ import {
   Layers,
   ListChecks,
   Puzzle,
+  ShoppingBasket,
   Link2,
   Loader2,
   LogOut,
@@ -32,19 +33,21 @@ import {
   ACTIVITY_STATE_LABELS,
   activityAdminState,
   activityPairs,
+  activitySorting,
   activityWithResolvedItems,
   buildActivityContent,
   canGenerate,
   flashcardsWithQuestions,
   isActivityStale,
+  materialShape,
   suggestActivities,
   validateActivity,
   type ActivityType,
   type LearningActivity,
 } from '@/lib/activities';
-import { MatchingEditor, QuizEditor, TrueFalseEditor } from '@/lib/adminActivityEditors';
+import { MatchingEditor, QuizEditor, SortingEditor, TrueFalseEditor } from '@/lib/adminActivityEditors';
 import { VoiceDiagnosticsPanel } from '@/lib/tts';
-import { StudentPreviewModal, type PreviewRequest } from '@/lib/studentPreview';
+import { StudentPreviewModal, type PlayableType, type PreviewRequest } from '@/lib/studentPreview';
 import { type TopicMaterial } from '@/lib/topicData';
 import { Eye } from 'lucide-react';
 import { parseDelimited, parseMaterial, planItemSync } from '@/lib/parse';
@@ -120,6 +123,7 @@ function quizQuestions(qs: Question[]): Question[] {
 
 const METHOD_CARD_STYLES: Record<ActivityType, { card: string; icon: string; badge: string }> = {
   flashcards: { card: 'border-blue-200 hover:border-blue-400 bg-blue-50/40', icon: 'bg-blue-100 text-blue-600', badge: 'bg-blue-600' },
+  sorting: { card: 'border-violet-200 hover:border-violet-400 bg-violet-50/40', icon: 'bg-violet-100 text-violet-600', badge: 'bg-violet-600' },
   quiz: { card: 'border-emerald-200 hover:border-emerald-400 bg-emerald-50/40', icon: 'bg-emerald-100 text-emerald-600', badge: 'bg-emerald-600' },
   matching: { card: 'border-orange-200 hover:border-orange-400 bg-orange-50/40', icon: 'bg-orange-100 text-orange-600', badge: 'bg-orange-500' },
   true_false: { card: 'border-pink-200 hover:border-pink-400 bg-pink-50/40', icon: 'bg-pink-100 text-pink-600', badge: 'bg-pink-600' },
@@ -128,6 +132,7 @@ const METHOD_CARD_STYLES: Record<ActivityType, { card: string; icon: string; bad
 
 const METHOD_ICONS: Record<ActivityType, React.ReactNode> = {
   flashcards: <Layers className="h-6 w-6" />,
+  sorting: <ShoppingBasket className="h-6 w-6" />,
   quiz: <ListChecks className="h-6 w-6" />,
   matching: <Puzzle className="h-6 w-6" />,
   true_false: <CircleCheck className="h-6 w-6" />,
@@ -136,6 +141,7 @@ const METHOD_ICONS: Record<ActivityType, React.ReactNode> = {
 
 const METHOD_ICONS_SM: Record<ActivityType, React.ReactNode> = {
   flashcards: <Layers className="h-4 w-4" />,
+  sorting: <ShoppingBasket className="h-4 w-4" />,
   quiz: <ListChecks className="h-4 w-4" />,
   matching: <Puzzle className="h-4 w-4" />,
   true_false: <CircleCheck className="h-4 w-4" />,
@@ -143,7 +149,17 @@ const METHOD_ICONS_SM: Record<ActivityType, React.ReactNode> = {
 };
 
 /** Methods that have a real editor and exercises in this app. */
-const EDITABLE_METHODS: ActivityType[] = ['flashcards', 'quiz', 'matching', 'true_false'];
+const EDITABLE_METHODS: ActivityType[] = ['flashcards', 'sorting', 'quiz', 'matching', 'true_false'];
+
+/** Methods edited in place; quiz and flashcards use the question list instead. */
+const isInlineMethod = (type: ActivityType) => type === 'sorting' || type === 'matching' || type === 'true_false';
+
+/** Number of exercises kept in the activity itself (not in the questions table). */
+function contentCount(a: LearningActivity): number {
+  if (a.activity_type === 'sorting') return activitySorting(a).items.length;
+  if (a.activity_type === 'true_false') return (a.content.statements as unknown[] | undefined)?.length ?? 0;
+  return activityPairs(a).length;
+}
 
 export default function AdminPage() {
   const { session, isAdmin, checkingAdmin, signIn, signUp, signOut } = useAuth();
@@ -223,7 +239,7 @@ export default function AdminPage() {
       const resolved = ((aRes.data ?? []) as LearningActivity[]).map((a) => activityWithResolvedItems(a, (iRes.data ?? []) as KnowledgeItem[]));
       setActivities(resolved);
       const mcqCount = (qRes.data as Question[] ?? []).filter((q) => q.type === 'mcq').length;
-      const firstWithContent = (['flashcards', 'quiz', 'matching', 'true_false'] as ActivityType[]).find((t) => {
+      const firstWithContent = EDITABLE_METHODS.find((t) => {
         if (t === 'quiz') return mcqCount > 0;
         if (t === 'flashcards') return (qRes.data ?? []).length > mcqCount || resolved.some((a) => a.activity_type === t);
         return resolved.some((a) => a.activity_type === t);
@@ -467,7 +483,7 @@ export default function AdminPage() {
   async function generateActivity(type: ActivityType) {
     if (!draft.id) return;
     // For quiz and flashcards, AI generation goes through runGeneration (questions table).
-    // For matching/true_false, local generation goes through learning_activities.
+    // For sorting/matching/true_false, local generation goes through learning_activities.
     if (type === 'quiz' || type === 'flashcards') {
       // Ensure the marker activity exists so the method can be published.
       await ensureQuestionActivity(type);
@@ -477,7 +493,7 @@ export default function AdminPage() {
       return;
     }
     const parsed = parseMaterial(draft.source_content);
-    if (!canGenerate(type, { pairs: parsed.items.length, noteLines: parsed.notes.split(/\r?\n/).filter((l) => l.trim()).length })) {
+    if (!canGenerate(type, materialShape(parsed))) {
       setNotice({ kind: 'err', text: `Materiał nie zawiera wystarczającej treści dla metody „${ACTIVITY_LABELS[type]}”.` });
       return;
     }
@@ -620,7 +636,7 @@ export default function AdminPage() {
     };
   }
 
-  function previewActivity(type: 'flashcards' | 'quiz' | 'matching' | 'true_false') {
+  function previewActivity(type: PlayableType) {
     if (type === 'quiz') {
       const mcq = questions.filter((q) => q.type === 'mcq' && q.status === 'approved');
       if (mcq.length === 0) {
@@ -657,7 +673,7 @@ export default function AdminPage() {
       return;
     }
     const emptyContent =
-      type === 'true_false' ? { statements: [] as unknown[] } : { pairs: [] as unknown[] };
+      type === 'true_false' ? { statements: [] } : type === 'sorting' ? { groups: ['', ''], items: [] } : { pairs: [] };
     setSaving(true);
     const { data, error } = await supabase
       .from('learning_activities')
@@ -1184,7 +1200,7 @@ export default function AdminPage() {
         {/* Metody nauki — tabbed interface */}
         {editing && (() => {
           const parsed = parseMaterial(draft.source_content);
-          const shape = { pairs: parsed.items.length, noteLines: parsed.notes.split(/\r?\n/).filter((l) => l.trim()).length };
+          const shape = materialShape(parsed);
           const suggested = suggestActivities(shape);
           const currentVersion = sourceHash(draft.source_content.trim());
           const visibleToStudents = activities.filter((a) => a.status === 'published' && a.is_enabled);
@@ -1212,9 +1228,7 @@ export default function AdminPage() {
             activeMethod === 'quiz'
               ? quizQuestions(questions).filter((q) => q.status === 'approved').length
               : existing
-                ? activeMethod === 'true_false'
-                  ? (existing.content.statements as unknown[] | undefined)?.length ?? 0
-                  : activityPairs(existing).length
+                ? contentCount(existing)
                 : 0;
           return (
             <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
@@ -1237,9 +1251,7 @@ export default function AdminPage() {
                   const tabCount = type === 'quiz'
                     ? quizQuestions(questions).filter((q) => q.status === 'approved').length
                     : tabExisting
-                      ? type === 'true_false'
-                        ? (tabExisting.content.statements as unknown[] | undefined)?.length ?? 0
-                        : activityPairs(tabExisting).length
+                      ? contentCount(tabExisting)
                       : 0;
                   const tabStyle = METHOD_CARD_STYLES[type];
                   const isActive = activeMethod === type;
@@ -1302,7 +1314,7 @@ export default function AdminPage() {
                   {/* Action buttons */}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <button
-                      onClick={() => previewActivity(activeMethod as 'flashcards' | 'quiz' | 'matching' | 'true_false')}
+                      onClick={() => previewActivity(activeMethod as PlayableType)}
                       className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-brand-300 bg-white px-3 text-sm font-semibold text-brand-700 transition hover:bg-brand-50"
                     >
                       <Eye className="h-4 w-4" /> Podgląd ucznia
@@ -1317,7 +1329,7 @@ export default function AdminPage() {
                         {existing.is_enabled ? 'Wyłącz' : 'Włącz'}
                       </button>
                     )}
-                    {(activeMethod === 'matching' || activeMethod === 'true_false') && (
+                    {isInlineMethod(activeMethod) && (
                       <button
                         onClick={() => (openEditor === activeMethod ? setOpenEditor(null) : void ensureActivity(activeMethod))}
                         className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold text-stone-700 transition hover:bg-stone-50"
@@ -1337,7 +1349,7 @@ export default function AdminPage() {
                       )}
                       {existing || (activeMethod === 'quiz' && quizQuestions(questions).length > 0) ? 'Generuj ponownie' : 'Generuj (AI)'}
                     </button>
-                    {existing && (activeMethod === 'matching' || activeMethod === 'true_false') && (
+                    {existing && isInlineMethod(activeMethod) && (
                       <button
                         onClick={() => void deleteActivity(existing)}
                         aria-label={`Usuń ${ACTIVITY_LABELS[activeMethod]}`}
@@ -1597,14 +1609,24 @@ export default function AdminPage() {
                   </div>
                 )}
 
-                {/* Inline editor for matching/true_false */}
-                {openEditor === activeMethod && existing && (activeMethod === 'matching' || activeMethod === 'true_false') && (
+                {/* Inline editor for sorting/matching/true_false */}
+                {openEditor === activeMethod && existing && isInlineMethod(activeMethod) && (
                   <div className="mb-4">
                     {issues.length > 0 && (
                       <p className="mb-2 rounded-lg bg-red-50 p-2.5 text-xs text-red-700">{issues.join(' ')}</p>
                     )}
                     {activeMethod === 'matching' && (
                       <MatchingEditor
+                        activity={existing}
+                        questions={questions}
+                        sourceVersion={currentVersion}
+                        subject={draft.subject}
+                        onChange={(content) => updateActivityContent(existing, content)}
+                        onPublishToggle={(p) => publishActivity(existing, p)}
+                      />
+                    )}
+                    {activeMethod === 'sorting' && (
+                      <SortingEditor
                         activity={existing}
                         questions={questions}
                         sourceVersion={currentVersion}

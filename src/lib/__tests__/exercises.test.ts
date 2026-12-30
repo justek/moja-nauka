@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { activityStatements, flashcardsWithQuestions, isValidActivityContent, type LearningActivity } from '@/lib/activities';
+import {
+  activityStatements,
+  buildActivityContent,
+  canGenerate,
+  flashcardsWithQuestions,
+  isValidActivityContent,
+  materialShape,
+  validateActivity,
+  type LearningActivity,
+} from '@/lib/activities';
 import { parseMaterial, planItemSync } from '@/lib/parse';
 import { prepareQuiz, validateQuestion } from '@/lib/quiz';
 
@@ -102,5 +111,35 @@ describe('student content', () => {
   it('keeps explanations of true/false statements', () => {
     const a = activity('true_false', { statements: [{ text: 'ball – piłka', is_true: true, explanation: 'Bo tak.' }] });
     expect(activityStatements(a)).toEqual([{ text: 'ball – piłka', is_true: true, explanation: 'Bo tak.' }]);
+  });
+});
+
+describe('sorting into baskets', () => {
+  const animals = parseMaterial('żaba – płaz\ntraszka – płaz\nwąż – gad\nżółw – Gad\njeż – ssak\nkrowa – ssak');
+
+  it('builds baskets from pairs that share a right side', () => {
+    expect(canGenerate('sorting', materialShape(animals))).toBe(true);
+    const content = buildActivityContent('sorting', animals.items);
+    expect(content?.groups).toEqual(['Płaz', 'Gad', 'Ssak']);
+    expect((content?.items as { group: number }[]).map((i) => i.group)).toEqual([0, 0, 1, 1, 2, 2]);
+    expect(validateActivity(activity('sorting', content ?? {}))).toEqual([]);
+  });
+
+  it('is not offered for vocabulary, where every translation differs', () => {
+    const words = parseMaterial('ball - piłka\ndoll - lalka\nkite - latawiec\ncar - samochód');
+    expect(canGenerate('sorting', materialShape(words))).toBe(false);
+  });
+
+  it('rejects unfinished content', () => {
+    const card = (text: string, group: number) => ({ text, group });
+    const ok = [card('a', 0), card('b', 0), card('c', 1), card('d', 1)];
+    const issues = (groups: string[], items: unknown[]) => validateActivity(activity('sorting', { groups, items }));
+    expect(issues(['X', 'Y'], ok)).toEqual([]);
+    expect(issues(['X', ''], ok)).toHaveLength(1);
+    expect(issues(['X', 'x'], ok)).toHaveLength(1);
+    expect(issues(['X', 'Y', 'Z'], ok)).toHaveLength(1);
+    expect(issues(['X', 'Y'], [...ok, card('e', -1)])).toHaveLength(1);
+    expect(issues(['X', 'Y'], [...ok, card('A', 1)])).toHaveLength(1);
+    expect(isValidActivityContent(activity('sorting', {}))).toBe(false);
   });
 });

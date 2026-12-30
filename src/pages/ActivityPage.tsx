@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { computeScore, isCorrectAnswer, prepareQuiz, shuffle } from '@/lib/quiz';
-import { activityPairs, activityStatements, type LearningActivity } from '@/lib/activities';
+import { activityPairs, activitySorting, activityStatements, validateActivity, type LearningActivity } from '@/lib/activities';
 import { loadTopicMaterial, type TopicMaterial } from '@/lib/topicData';
 import { SpeakerButton, useTts } from '@/lib/tts';
 import {
@@ -846,6 +846,239 @@ export function TrueFalseView({
   );
 }
 
+// ─── Sorting into baskets ───────────────────────────────────────────────────
+
+const DRAG_START_PX = 6;
+
+function basketAt(x: number, y: number): number | null {
+  for (const el of document.elementsFromPoint(x, y)) {
+    const basket = el.closest<HTMLElement>('[data-basket]');
+    if (basket) return Number(basket.dataset.basket);
+  }
+  return null;
+}
+
+export function SortingView({
+  activity,
+  material,
+  onBack,
+}: {
+  activity: LearningActivity;
+  material: TopicMaterial | null;
+  onBack: () => void;
+}) {
+  const { groups, items } = useMemo(() => activitySorting(activity), [activity]);
+  const [queue, setQueue] = useState(items);
+  const [index, setIndex] = useState(0);
+  /** Baskets already tried and wrong for the current card. */
+  const [tried, setTried] = useState<number[]>([]);
+  const [solved, setSolved] = useState(false);
+  /** For every finished card: was the first choice right? */
+  const [answers, setAnswers] = useState<boolean[]>([]);
+  const [drag, setDrag] = useState<{ x: number; y: number; over: number | null } | null>(null);
+  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const { supported, settings, speak, stop } = useTts();
+  const subject: Subject | undefined = material?.topic.subject;
+  const vocab = useMemo(() => englishVocabSet(material?.pairs ?? [], subject), [material, subject]);
+  const autoReadRef = useRef(false);
+
+  function restart() {
+    setQueue(shuffle(items));
+    setIndex(0);
+    setTried([]);
+    setSolved(false);
+    setAnswers([]);
+  }
+
+  useEffect(() => {
+    setQueue(shuffle(items));
+    setIndex(0);
+    setTried([]);
+    setSolved(false);
+    setAnswers([]);
+    autoReadRef.current = false;
+  }, [items]);
+
+  // Stop speech when the card changes; auto-read it if enabled.
+  useEffect(() => {
+    stop();
+    const card = queue[index];
+    if (supported && settings.autoRead && autoReadRef.current && card) {
+      speak(quizOptionSegments(card.text, vocab, subject));
+    }
+    autoReadRef.current = true;
+  }, [index, queue, supported, settings.autoRead, speak, stop, vocab, subject]);
+
+  useEffect(() => () => stop(), [stop]);
+
+  if (validateActivity(activity).length > 0) return <ActivityEmpty onBack={onBack} />;
+
+  const finished = index >= queue.length;
+  const card = finished ? null : queue[index];
+  const lastTried = tried[tried.length - 1];
+
+  function choose(group: number) {
+    if (!card || solved || tried.includes(group)) return;
+    if (group === card.group) {
+      setSolved(true);
+      setAnswers((a) => [...a, tried.length === 0]);
+    } else {
+      setTried((t) => [...t, group]);
+    }
+  }
+
+  function next() {
+    setIndex((i) => i + 1);
+    setTried([]);
+    setSolved(false);
+  }
+
+  function endDrag(e: React.PointerEvent, drop: boolean) {
+    const wasDragging = drag !== null;
+    dragStart.current = null;
+    setDrag(null);
+    if (!drop || !wasDragging) return;
+    const group = basketAt(e.clientX, e.clientY);
+    if (group !== null) choose(group);
+  }
+
+  const inBasket = (group: number) =>
+    queue.slice(0, solved ? index + 1 : index).filter((item) => item.group === group);
+
+  const baskets = (
+    <div
+      role="group"
+      aria-label="Koszyki"
+      className={`mt-6 grid gap-3 ${groups.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}
+    >
+      {groups.map((name, g) => {
+        const isRight = solved && card?.group === g;
+        const isWrong = tried.includes(g);
+        const content = inBasket(g);
+        return (
+          <button
+            key={name}
+            type="button"
+            data-basket={g}
+            aria-label={`Koszyk: ${name}`}
+            onClick={() => choose(g)}
+            disabled={finished || solved || isWrong}
+            className={`flex min-h-[132px] flex-col items-center gap-2 rounded-b-[2rem] rounded-t-xl border-2 border-t-8 px-1.5 py-3 text-center transition ${
+              isRight
+                ? 'border-emerald-400 bg-emerald-50'
+                : isWrong
+                  ? 'border-red-300 bg-red-50 opacity-60'
+                  : drag?.over === g
+                    ? 'scale-105 border-violet-500 bg-violet-100'
+                    : 'border-violet-300 bg-white enabled:hover:border-violet-500 enabled:active:scale-[0.98]'
+            }`}
+          >
+            <span className="flex max-w-full items-center gap-1 text-base font-extrabold text-stone-800 [overflow-wrap:anywhere]">
+              {isRight && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}
+              {isWrong && <X className="h-4 w-4 shrink-0 text-red-500" />}
+              {name}
+            </span>
+            <span className="flex flex-wrap justify-center gap-1">
+              {content.map((item) => (
+                <span key={item.text} className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-800">
+                  {item.text}
+                </span>
+              ))}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#faf9f7] pb-10">
+      <ActivityHeader
+        title={activity.title}
+        onBack={onBack}
+        progress={Math.round((index / queue.length) * 100)}
+        counter={finished ? undefined : `${index + 1} z ${queue.length}`}
+      />
+      <main className="mx-auto max-w-2xl px-4 pt-6">
+        {card ? (
+          <>
+            <p className="mb-4 text-center text-sm font-semibold text-stone-500">
+              Do którego koszyka pasuje? Stuknij koszyk albo przeciągnij do niego kartę.
+            </p>
+            <div
+              data-testid="sorting-card"
+              onPointerDown={(e) => {
+                if (!solved) dragStart.current = { x: e.clientX, y: e.clientY };
+              }}
+              onPointerMove={(e) => {
+                const start = dragStart.current;
+                if (!start) return;
+                const x = e.clientX - start.x;
+                const y = e.clientY - start.y;
+                if (!drag && Math.hypot(x, y) < DRAG_START_PX) return;
+                if (!drag) e.currentTarget.setPointerCapture(e.pointerId);
+                setDrag({ x, y, over: basketAt(e.clientX, e.clientY) });
+              }}
+              onPointerUp={(e) => endDrag(e, true)}
+              onPointerCancel={(e) => endDrag(e, false)}
+              style={drag ? { transform: `translate(${drag.x}px, ${drag.y}px) scale(0.6)` } : undefined}
+              className={`relative mx-auto flex max-w-sm touch-none select-none items-center justify-center gap-3 rounded-3xl border-2 bg-white p-7 ${
+                solved ? 'border-emerald-300' : 'cursor-grab border-stone-200'
+              } ${drag ? 'z-10 cursor-grabbing opacity-80 shadow-xl' : 'shadow-sm'}`}
+            >
+              <p className="text-3xl font-extrabold leading-snug text-stone-800">{card.text}</p>
+              {supported && (
+                <SpeakerButton segments={quizOptionSegments(card.text, vocab, subject)} label="Odsłuchaj" size="sm" />
+              )}
+            </div>
+            {baskets}
+            <div aria-live="polite">
+              {(solved || lastTried !== undefined) && (
+                <div
+                  className={`mt-5 rounded-2xl border-2 p-4 text-center ${
+                    solved
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-sky2-200 bg-sky2-50 text-sky2-800'
+                  }`}
+                >
+                  <p className="font-bold">
+                    {solved ? `Brawo! Właściwy koszyk: ${groups[card.group]}.` : `To nie ten koszyk: ${groups[lastTried]}. Spróbuj jeszcze raz!`}
+                  </p>
+                  {card.hint && (
+                    <div className="mt-2 flex items-center justify-center gap-2">
+                      <p className="text-sm leading-relaxed">
+                        {!solved && <span className="font-bold">Podpowiedź: </span>}
+                        {card.hint}
+                      </p>
+                      {supported && (
+                        <SpeakerButton segments={quizOptionSegments(card.hint, vocab, subject)} label="Odsłuchaj podpowiedź" size="sm" />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {solved && (
+              <button
+                onClick={next}
+                className="mx-auto mt-6 flex min-h-[52px] w-full max-w-xs items-center justify-center gap-2 rounded-2xl bg-stone-800 px-8 text-base font-bold text-white shadow-sm transition hover:bg-stone-900 active:scale-[0.98]"
+              >
+                {index + 1 >= queue.length ? 'Zobacz wynik' : 'Następne'} <ArrowRight className="h-5 w-5" />
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <ScoreScreen score={computeScore(answers)} topicTitle={activity.title} onRestart={restart} />
+            <p className="mt-2 text-center text-sm font-semibold text-stone-500">Tak wyglądają pełne koszyki:</p>
+            {baskets}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
 function ActivityEmpty({ onBack }: { onBack: () => void }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#faf9f7] px-4">
@@ -921,6 +1154,8 @@ export default function ActivityPage({
       return <QuizView material={material} onBack={back} />;
     case 'matching':
       return <MatchingView activity={activity} material={material} onBack={back} />;
+    case 'sorting':
+      return <SortingView activity={activity} material={material} onBack={back} />;
     case 'true_false':
       return <TrueFalseView activity={activity} material={material} onBack={back} />;
     default:

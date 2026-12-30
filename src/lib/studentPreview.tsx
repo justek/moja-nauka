@@ -4,19 +4,22 @@
 
 import { useEffect, useState } from 'react';
 import { Eye, Monitor, RotateCcw, Smartphone, Tablet, X } from 'lucide-react';
-import { FlashcardsView, MatchingView, QuizView, TrueFalseView } from '@/pages/ActivityPage';
+import { FlashcardsView, MatchingView, QuizView, SortingView, TrueFalseView } from '@/pages/ActivityPage';
 import { buildMaterialSections, type TopicMaterial } from '@/lib/topicData';
 import { getSubjectByDbValue } from '@/lib/subjects';
-import type { LearningActivity } from '@/lib/activities';
+import type { ActivityType, LearningActivity } from '@/lib/activities';
 import { SpeakerButton, useTts } from '@/lib/tts';
 import { englishVocabSet, paragraphSegments, vocabPairSegments } from '@/lib/ttsSegments';
 import type { Subject } from '@/lib/types';
+
+/** Exercise types a student can open. */
+export type PlayableType = Exclude<ActivityType, 'word_building'>;
 
 export type PreviewRequest =
   | { kind: 'material'; material: TopicMaterial }
   | {
       kind: 'activity';
-      type: 'flashcards' | 'quiz' | 'matching' | 'true_false';
+      type: PlayableType;
       activity: LearningActivity;
       material: TopicMaterial;
     };
@@ -81,6 +84,9 @@ export function StudentPreviewModal({
         break;
       case 'matching':
         content = <MatchingView activity={request.activity} material={null} onBack={() => {}} />;
+        break;
+      case 'sorting':
+        content = <SortingView activity={request.activity} material={request.material} onBack={() => {}} />;
         break;
       case 'true_false':
         content = <TrueFalseView activity={request.activity} material={null} onBack={() => {}} />;

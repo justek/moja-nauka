@@ -8,6 +8,7 @@ import {
   ListChecks,
   Loader2,
   Puzzle,
+  ShoppingBasket,
   Sparkles,
   GraduationCap,
 } from 'lucide-react';
@@ -184,6 +185,14 @@ const THEMES: Record<ActivityType, ActivityTheme> = {
     countText: 'text-blue-700',
     arrow: 'text-blue-400',
   },
+  sorting: {
+    card: 'border-violet-200 bg-gradient-to-br from-violet-50 to-purple-50 hover:border-violet-400',
+    iconBg: 'bg-violet-100 group-hover:bg-violet-200',
+    icon: 'text-violet-600',
+    badge: 'bg-violet-600',
+    countText: 'text-violet-700',
+    arrow: 'text-violet-400',
+  },
   quiz: {
     card: 'border-emerald-200 bg-gradient-to-br from-emerald-50 to-green-50 hover:border-emerald-400',
     iconBg: 'bg-emerald-100 group-hover:bg-emerald-200',
@@ -233,6 +242,7 @@ function ActivityCardItem({
   const theme = THEMES[activity.activity_type];
   const icons: Record<ActivityType, React.ReactNode> = {
     flashcards: <Layers className={`h-8 w-8 ${theme.icon}`} />,
+    sorting: <ShoppingBasket className={`h-8 w-8 ${theme.icon}`} />,
     quiz: <ListChecks className={`h-8 w-8 ${theme.icon}`} />,
     matching: <Puzzle className={`h-8 w-8 ${theme.icon}`} />,
     true_false: (

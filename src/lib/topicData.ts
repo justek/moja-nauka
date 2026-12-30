@@ -3,6 +3,8 @@
 
 import { supabase } from '@/lib/supabase';
 import {
+  ACTIVITY_TYPES,
+  activitySorting,
   activityStatements,
   activityWithResolvedItems,
   countValidPairs,
@@ -78,7 +80,8 @@ export async function loadTopicMaterial(topicSlug: string): Promise<LoadResult> 
       if (!isDisplayableType(a.activity_type)) return false;
       if (a.activity_type === 'quiz') return quizCount > 0;
       return isValidActivityContent(a);
-    });
+    })
+    .sort((a, b) => ACTIVITY_TYPES.indexOf(a.activity_type) - ACTIVITY_TYPES.indexOf(b.activity_type));
 
   return {
     material: {
@@ -112,6 +115,7 @@ export function buildMaterialSections(m: TopicMaterial): MaterialSection[] {
 
 export function activityCardCount(a: LearningActivity): number {
   if (a.activity_type === 'quiz') return 0;
+  if (a.activity_type === 'sorting') return activitySorting(a).items.length;
   if (a.activity_type === 'true_false') return activityStatements(a).length;
   return countValidPairs(a);
 }

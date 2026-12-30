@@ -1,13 +1,14 @@
 // Learning activity types, validation and content generation.
 // Pure logic — no Supabase, no React — so it can be unit-tested.
 
-export const ACTIVITY_TYPES = ['flashcards', 'quiz', 'matching', 'true_false', 'word_building'] as const;
+export const ACTIVITY_TYPES = ['flashcards', 'sorting', 'quiz', 'matching', 'true_false', 'word_building'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
 export type ActivityStatus = 'draft' | 'review' | 'published';
 
 export const ACTIVITY_LABELS: Record<ActivityType, string> = {
   flashcards: 'Fiszki',
+  sorting: 'Koszyki',
   quiz: 'Quiz (pytania zamknięte)',
   matching: 'Dopasowanie par',
   true_false: 'Prawda / fałsz',
@@ -16,6 +17,7 @@ export const ACTIVITY_LABELS: Record<ActivityType, string> = {
 
 export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
   flashcards: 'Talia fiszek: odkrywaj karty i sprawdzaj, czy pamiętasz odpowiedź.',
+  sorting: 'Włóż każdą kartę do właściwego koszyka.',
   quiz: 'Pytania z czterema odpowiedziami do wyboru – jedna poprawna.',
   matching: 'Dwie kolumny – połącz pasujące elementy, np. słówko z tłumaczeniem.',
   true_false: 'Przeczytaj zdanie i zdecyduj, czy jest prawdziwe.',
@@ -54,6 +56,8 @@ export function isValidActivityContent(a: LearningActivity): boolean {
       return true; // renders from the questions table; existence checked separately
     case 'true_false':
       return countStatements(a) >= 2;
+    case 'sorting':
+      return validateActivity(a).length === 0;
     case 'word_building':
       return false; // future extension — never displayable yet
     default:
@@ -151,6 +155,31 @@ export function activityStatements(a: LearningActivity): ActivityStatement[] {
   return out;
 }
 
+export interface SortingItem {
+  text: string;
+  /** Index of the right basket in `groups`. */
+  group: number;
+  /** Shown after a wrong choice, so it should not name the basket. */
+  hint?: string;
+}
+
+export interface SortingContent {
+  groups: string[];
+  items: SortingItem[];
+}
+
+export function activitySorting(a: LearningActivity): SortingContent {
+  const { groups, items } = a.content;
+  return {
+    groups: Array.isArray(groups) ? groups.filter((g): g is string => typeof g === 'string').map((g) => g.trim()) : [],
+    items: (Array.isArray(items) ? (items as Partial<SortingItem>[]) : []).flatMap((i) =>
+      i && typeof i.text === 'string' && i.text.trim() && typeof i.group === 'number'
+        ? [{ text: i.text.trim(), group: i.group, hint: typeof i.hint === 'string' ? i.hint.trim() : '' }]
+        : []
+    ),
+  };
+}
+
 // ─── Admin states & validation ─────────────────────────────────────────────
 
 /** Admin-facing lifecycle state of one activity type for a topic. */
@@ -193,6 +222,17 @@ export function validateActivity(a: LearningActivity): string[] {
       if (!st.every((s) => s.text.length > 0 && typeof s.is_true === 'boolean')) return ['Każde zdanie musi mieć treść i oznaczenie prawda/fałsz.'];
       return [];
     }
+    case 'sorting': {
+      const { groups, items } = activitySorting(a);
+      const distinct = (list: string[]) => new Set(list.map((s) => s.toLowerCase())).size === list.length;
+      if (groups.length < 2 || groups.length > 4 || groups.some((g) => !g)) return ['Potrzebne od 2 do 4 koszyków z nazwami.'];
+      if (!distinct(groups)) return ['Nazwy koszyków nie mogą się powtarzać.'];
+      if (items.length < 4) return ['Potrzebne co najmniej 4 karty.'];
+      if (!distinct(items.map((i) => i.text))) return ['Karty nie mogą się powtarzać.'];
+      if (items.some((i) => !groups[i.group])) return ['Wybierz koszyk dla każdej karty.'];
+      if (groups.some((_, g) => !items.some((i) => i.group === g))) return ['Każdy koszyk musi mieć co najmniej jedną kartę.'];
+      return [];
+    }
     case 'quiz':
       return []; // item count checked against the questions table in the editor
     default:
@@ -209,11 +249,22 @@ export function isActivityStale(a: LearningActivity, currentSourceVersion: strin
 export interface MaterialShape {
   pairs: number;
   noteLines: number;
+  /** Different right sides of the pairs ("żaba – płaz" → "płaz"). */
+  groups?: number;
+}
+
+export function materialShape(parsed: { items: { front: string; back: string }[]; notes: string }): MaterialShape {
+  return {
+    pairs: parsed.items.length,
+    noteLines: parsed.notes.split(/\r?\n/).filter((l) => l.trim()).length,
+    groups: new Set(parsed.items.map((p) => p.back.toLowerCase())).size,
+  };
 }
 
 /** Which activity types make sense for this material structure. */
 export function suggestActivities(shape: MaterialShape): ActivityType[] {
   const out: ActivityType[] = [];
+  if (canGenerate('sorting', shape)) out.push('sorting');
   if (shape.pairs >= 3) out.push('flashcards', 'matching', 'quiz');
   if (shape.pairs >= 2) out.push('true_false');
   return out;
@@ -228,6 +279,16 @@ export function buildActivityContent(
     case 'flashcards':
     case 'matching':
       return { pairs: pairs.map((p) => ({ front: p.front, back: p.back })) };
+    case 'sorting': {
+      const names = [...new Map(pairs.map((p) => [p.back.toLowerCase(), p.back])).values()];
+      return {
+        groups: names.map((n) => n.charAt(0).toUpperCase() + n.slice(1)),
+        items: pairs.map((p) => ({
+          text: p.front,
+          group: names.findIndex((n) => n.toLowerCase() === p.back.toLowerCase()),
+        })),
+      };
+    }
     case 'quiz':
       return { mode: 'questions' };
     case 'true_false': {
@@ -257,6 +318,11 @@ export function canGenerate(type: ActivityType, shape: MaterialShape): boolean {
       return shape.pairs >= 3;
     case 'quiz':
       return shape.pairs >= 3;
+    case 'sorting': {
+      // Only when the pairs clearly fall into a few groups.
+      const groups = shape.groups ?? 0;
+      return groups >= 2 && groups <= 4 && shape.pairs >= Math.max(4, groups * 2);
+    }
     case 'true_false':
       return shape.pairs >= 2;
     case 'word_building':

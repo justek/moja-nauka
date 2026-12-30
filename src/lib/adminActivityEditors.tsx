@@ -13,6 +13,8 @@ import {
   isActivityStale,
   validateActivity,
   type LearningActivity,
+  type SortingContent,
+  type SortingItem,
 } from '@/lib/activities';
 import type { Question, Subject } from '@/lib/types';
 import { PronunciationTester, detectLang } from '@/lib/tts';
@@ -80,34 +82,45 @@ const isComplete = (row: Pair | Statement) =>
   'text' in row ? Boolean(row.text.trim()) : Boolean(row.front.trim() && row.back.trim());
 
 /**
- * Local copy of the activity's rows. Nothing is written until `save`, so a new
- * empty row stays on screen and typing does not withdraw a published exercise.
+ * Local copy of the activity's content. Nothing is written until `save`, so a
+ * new empty row stays on screen and typing does not withdraw a published
+ * exercise.
  */
-function useRows<T extends Pair | Statement>(props: EditorProps, key: 'pairs' | 'statements') {
-  const saved = JSON.stringify(props.activity.content[key] ?? []);
-  const [rows, setRows] = useState<T[]>(() => JSON.parse(saved) as T[]);
+function useDraft<T extends object>(props: EditorProps, current: T, isDone: (value: T) => boolean) {
+  const saved = JSON.stringify(current);
+  const [value, setValue] = useState<T>(() => JSON.parse(saved) as T);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setRows(JSON.parse(saved) as T[]);
+    setValue(JSON.parse(saved) as T);
     setDirty(false);
   }, [saved, props.activity.id]);
 
-  function mutate(next: T[]) {
-    setRows(next);
+  function mutate(next: T) {
+    setValue(next);
     setDirty(true);
   }
 
   async function save() {
     setSaving(true);
-    const ok = await props.onChange({ [key]: rows });
+    const ok = await props.onChange({ ...value } as Record<string, unknown>);
     setSaving(false);
     if (ok) setDirty(false);
   }
 
-  const frame = { dirty, saving, onSave: save, incomplete: !rows.every(isComplete) };
-  return { rows, mutate, frame };
+  const frame = { dirty, saving, onSave: save, incomplete: !isDone(value) };
+  return { value, mutate, frame };
+}
+
+function useRows<T extends Pair | Statement>(props: EditorProps, key: 'pairs' | 'statements') {
+  const current = { rows: (props.activity.content[key] as T[] | undefined) ?? [] };
+  const { value, mutate, frame } = useDraft<{ rows: T[] }>(
+    { ...props, onChange: (v) => props.onChange({ [key]: v.rows }) },
+    current,
+    (v) => v.rows.every(isComplete)
+  );
+  return { rows: value.rows, mutate: (rows: T[]) => mutate({ rows }), frame };
 }
 
 // ─── Flashcards editor ───────────────────────────────────────────────────────
@@ -282,6 +295,106 @@ export function TrueFalseEditor(props: EditorProps) {
         </div>
       ))}
       <AddRow label="Dodaj zdanie" onAdd={() => mutate([...statements, { text: '', is_true: true }])} disabled={statements.some((s) => !s.text.trim())} />
+    </EditorFrame>
+  );
+}
+
+// ─── Sorting editor ──────────────────────────────────────────────────────────
+
+const MAX_BASKETS = 4;
+
+export function SortingEditor(props: EditorProps) {
+  const {
+    value: { groups, items },
+    mutate,
+    frame,
+  } = useDraft<SortingContent>(
+    props,
+    {
+      groups: (props.activity.content.groups as string[] | undefined) ?? ['', ''],
+      items: (props.activity.content.items as SortingItem[] | undefined) ?? [],
+    },
+    (v) => v.groups.every((g) => g.trim()) && v.items.every((i) => i.text.trim() && i.group >= 0)
+  );
+
+  function editItem(i: number, patch: Partial<SortingItem>) {
+    mutate({ groups, items: items.map((item, idx) => (idx === i ? { ...item, ...patch } : item)) });
+  }
+  function removeBasket(g: number) {
+    mutate({
+      groups: groups.filter((_, idx) => idx !== g),
+      // Items of the removed basket need a new one; later baskets move down.
+      items: items.map((item) => ({ ...item, group: item.group === g ? -1 : item.group > g ? item.group - 1 : item.group })),
+    });
+  }
+
+  return (
+    <EditorFrame {...props} edit={frame} previewLabel="Uczeń wkłada każdą kartę do jednego z koszyków; po pomyłce widzi podpowiedź">
+      <div className="rounded-xl border border-stone-200 bg-white p-3">
+        <p className="mb-2 text-xs font-semibold text-stone-600">Koszyki (od 2 do {MAX_BASKETS})</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {groups.map((name, g) => (
+            <div key={g} className="flex items-center gap-1">
+              <input
+                value={name}
+                onChange={(e) => mutate({ items, groups: groups.map((n, idx) => (idx === g ? e.target.value : n)) })}
+                placeholder="Nazwa koszyka (np. Płazy)"
+                aria-label={`Nazwa koszyka ${g + 1}`}
+                className={inputCls}
+              />
+              <IconBtn label={`Usuń koszyk ${g + 1}`} danger disabled={groups.length <= 2} onClick={() => removeBasket(g)}>
+                <Trash2 className="h-4 w-4" />
+              </IconBtn>
+            </div>
+          ))}
+        </div>
+        {groups.length < MAX_BASKETS && (
+          <div className="mt-2">
+            <AddRow label="Dodaj koszyk" onAdd={() => mutate({ items, groups: [...groups, ''] })} />
+          </div>
+        )}
+      </div>
+      {items.map((item, i) => (
+        <div key={i} className="flex items-start gap-2 rounded-xl border border-stone-200 bg-white p-3">
+          <div className="grid flex-1 gap-2 sm:grid-cols-2">
+            <input
+              value={item.text}
+              onChange={(e) => editItem(i, { text: e.target.value })}
+              placeholder="Karta (np. żaba)"
+              aria-label={`Karta ${i + 1}`}
+              className={inputCls}
+            />
+            <select
+              value={item.group}
+              onChange={(e) => editItem(i, { group: Number(e.target.value) })}
+              aria-label={`Koszyk karty ${i + 1}`}
+              className={`${inputCls} bg-white`}
+            >
+              <option value={-1}>Wybierz koszyk…</option>
+              {groups.map((name, g) => (
+                <option key={g} value={g}>
+                  {name || `Koszyk ${g + 1}`}
+                </option>
+              ))}
+            </select>
+            <input
+              value={item.hint ?? ''}
+              onChange={(e) => editItem(i, { hint: e.target.value })}
+              placeholder="Podpowiedź (np. Ma wilgotną skórę bez łusek.)"
+              aria-label={`Podpowiedź karty ${i + 1}`}
+              className={`${inputCls} text-xs sm:col-span-2`}
+            />
+          </div>
+          <IconBtn label={`Usuń kartę ${i + 1}`} danger onClick={() => mutate({ groups, items: items.filter((_, idx) => idx !== i) })}>
+            <Trash2 className="h-4 w-4" />
+          </IconBtn>
+        </div>
+      ))}
+      <AddRow
+        label="Dodaj kartę"
+        onAdd={() => mutate({ groups, items: [...items, { text: '', group: -1 }] })}
+        disabled={items.some((item) => !item.text.trim())}
+      />
     </EditorFrame>
   );
 }
