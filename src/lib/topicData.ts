@@ -102,7 +102,7 @@ export interface MaterialSection {
 export function buildMaterialSections(m: TopicMaterial): MaterialSection[] {
   const sections: MaterialSection[] = [];
   if (m.pairs.length >= 3) {
-    sections.push({ kind: 'pairs', title: 'Słówka i znaczenia', pairs: m.pairs });
+    sections.push({ kind: 'pairs', title: m.topic.subject === 'jezyk_angielski' ? 'Słówka i znaczenia' : 'Zapamiętaj', pairs: m.pairs });
   }
   if (m.paragraphs.length > 0) {
     sections.push({ kind: 'text', title: 'Notatki', lines: m.paragraphs });

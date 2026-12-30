@@ -14,7 +14,7 @@ export const SUBJECT_CONFIGS: SubjectConfig[] = [
   { slug: 'english', dbValue: 'jezyk_angielski', label: 'Angielski', icon: 'languages', enabled: true },
   { slug: 'polish', dbValue: 'jezyk_polski', label: 'Język polski', icon: 'book', enabled: true },
   { slug: 'math', dbValue: 'matematyka', label: 'Matematyka', icon: 'calculator', enabled: false },
-  { slug: 'nature', dbValue: 'przyroda', label: 'Przyroda', icon: 'leaf', enabled: false },
+  { slug: 'nature', dbValue: 'przyroda', label: 'Przyroda', icon: 'leaf', enabled: true },
 ];
 
 export function getEnabledSubjects(): SubjectConfig[] {

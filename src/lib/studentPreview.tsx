@@ -74,7 +74,7 @@ export function StudentPreviewModal({
   } else {
     switch (request.type) {
       case 'flashcards':
-        content = <FlashcardsView activity={request.activity} material={null} onBack={() => {}} />;
+        content = <FlashcardsView activity={request.activity} material={request.material} onBack={() => {}} />;
         break;
       case 'quiz':
         content = <QuizView material={request.material} onBack={() => {}} />;

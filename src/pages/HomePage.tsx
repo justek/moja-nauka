@@ -1,11 +1,11 @@
-import { BookOpen, Languages } from 'lucide-react';
+import { BookOpen, Languages, Leaf } from 'lucide-react';
 import { getEnabledSubjects } from '@/lib/subjects';
 
 const ICONS = {
   languages: Languages,
   book: BookOpen,
   calculator: BookOpen,
-  leaf: BookOpen,
+  leaf: Leaf,
 } as const;
 
 function UkFlagIcon({ className = '' }: { className?: string }) {

@@ -266,7 +266,9 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
               <div className="mt-8">
                 <div className="mx-auto max-w-sm rounded-2xl bg-emerald-50 border-2 border-emerald-200 p-5">
                   <div className="flex items-center justify-center gap-2">
-                    <p className="text-xs font-bold uppercase tracking-widest text-emerald-600">Znaczenie</p>
+                    <p className="text-xs font-bold uppercase tracking-widest text-emerald-600">
+                    {subject === 'jezyk_angielski' ? 'Znaczenie' : 'Odpowiedź'}
+                  </p>
                     {supported && (
                       <SpeakerButton
                         segments={flashcardBackSegments(question.correct_answer, subject)}

@@ -15,10 +15,10 @@ export const ACTIVITY_LABELS: Record<ActivityType, string> = {
 };
 
 export const ACTIVITY_DESCRIPTIONS: Record<ActivityType, string> = {
-  flashcards: 'Talia fiszek: odkrywaj karty i sprawdzaj, czy pamietasz znaczenie.',
+  flashcards: 'Talia fiszek: odkrywaj karty i sprawdzaj, czy pamiętasz odpowiedź.',
   quiz: 'Pytania z czterema odpowiedziami do wyboru – jedna poprawna.',
   matching: 'Dwie kolumny – połącz pasujące elementy, np. słówko z tłumaczeniem.',
-  true_false: 'Czy para słówko–znaczenie jest poprawna? Oceń każde zdanie.',
+  true_false: 'Przeczytaj zdanie i zdecyduj, czy jest prawdziwe.',
   word_building: 'Układanie wyrazów z rozsypanych liter (w przygotowaniu).',
 };
 
