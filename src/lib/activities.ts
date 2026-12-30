@@ -104,6 +104,22 @@ export function activityWithResolvedItems(
   return pairs.length > 0 ? { ...a, content: { ...a.content, pairs } } : a;
 }
 
+/**
+ * Flashcards approved in the admin panel live in the `questions` table; the
+ * activity row is only a marker ({mode: 'questions'}), exactly like the quiz.
+ * Fill the marker with those cards; older activities with own pairs win.
+ */
+export function flashcardsWithQuestions(
+  a: LearningActivity,
+  questions: { type: string; status?: string; prompt: string; correct_answer: string }[]
+): LearningActivity {
+  if (a.activity_type !== 'flashcards' || a.content.mode !== 'questions') return a;
+  const pairs = questions
+    .filter((q) => q.type === 'flashcard' && (q.status ?? 'approved') === 'approved')
+    .map((q) => ({ front: q.prompt, back: q.correct_answer }));
+  return { ...a, content: { ...a.content, pairs } };
+}
+
 export function countStatements(a: LearningActivity): number {
   const raw = a.content.statements;
   if (!Array.isArray(raw)) return 0;
@@ -114,15 +130,22 @@ export function countStatements(a: LearningActivity): number {
   }).length;
 }
 
-export function activityStatements(a: LearningActivity): { text: string; is_true: boolean }[] {
+export interface ActivityStatement {
+  text: string;
+  is_true: boolean;
+  explanation?: string;
+}
+
+export function activityStatements(a: LearningActivity): ActivityStatement[] {
   const raw = a.content.statements;
   if (!Array.isArray(raw)) return [];
-  const out: { text: string; is_true: boolean }[] = [];
+  const out: ActivityStatement[] = [];
   for (const s of raw) {
     if (!s || typeof s !== 'object') continue;
     const o = s as Record<string, unknown>;
     if (typeof o.text === 'string' && o.text.trim() && typeof o.is_true === 'boolean') {
-      out.push({ text: o.text.trim(), is_true: o.is_true });
+      const explanation = typeof o.explanation === 'string' ? o.explanation.trim() : '';
+      out.push({ text: o.text.trim(), is_true: o.is_true, ...(explanation ? { explanation } : {}) });
     }
   }
   return out;

@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { computeScore, isCorrectAnswer } from '@/lib/quiz';
+import { computeScore, isCorrectAnswer, prepareQuiz } from '@/lib/quiz';
 import { getSubjectByDbValue } from '@/lib/subjects';
 import type { Question, Topic } from '@/lib/types';
 import { SpeakerButton, useTts } from '@/lib/tts';
@@ -96,7 +96,7 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
         setPhase('error');
         return;
       }
-      const questions = (qData ?? []) as Question[];
+      const questions = prepareQuiz((qData ?? []) as Question[]);
       if (questions.length === 0) {
         setPhase('notfound');
         return;
@@ -122,6 +122,7 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
   useEffect(() => () => stop(), [stop]);
 
   function restart() {
+    setLoaded((l) => l && { ...l, questions: prepareQuiz(l.questions) });
     setIndex(0);
     setAnswers([]);
     setSelected(null);
@@ -372,6 +373,7 @@ export default function LearnPage({ slug, navigate }: { slug: string; navigate: 
                       )}
                     </div>
                   )}
+                  {question.explanation && <p className="mt-2 text-sm leading-relaxed">{question.explanation}</p>}
                 </div>
               )}
             </div>

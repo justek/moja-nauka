@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -10,14 +10,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  activityPairs,
-  activityStatements,
   isActivityStale,
   validateActivity,
   type LearningActivity,
 } from '@/lib/activities';
 import type { Question, Subject } from '@/lib/types';
-import { PronunciationTester, VoiceDiagnosticsPanel, detectLang } from '@/lib/tts';
+import { PronunciationTester, detectLang } from '@/lib/tts';
 
 const inputCls =
   'min-h-[44px] w-full rounded-lg border border-stone-300 px-3 text-sm text-stone-800 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200';
@@ -27,7 +25,8 @@ export interface EditorProps {
   questions: Question[];
   sourceVersion: string;
   subject?: Subject;
-  onChange: (content: Record<string, unknown>) => Promise<void>;
+  /** Resolves true when the content was saved. */
+  onChange: (content: Record<string, unknown>) => Promise<boolean>;
   onPublishToggle: (publish: boolean) => Promise<void>;
 }
 
@@ -75,23 +74,48 @@ function AddRow({ label, onAdd, disabled }: { label: string; onAdd: () => void; 
 
 type Pair = { front: string; back: string; image?: string; audio?: string };
 
-function editorPairs(a: LearningActivity): Pair[] {
-  return activityPairs(a).map((p) => {
-    const raw = p as Pair;
-    return { front: p.front, back: p.back, image: raw.image, audio: raw.audio };
-  });
-}
 type Statement = { text: string; is_true: boolean; explanation?: string };
+
+const isComplete = (row: Pair | Statement) =>
+  'text' in row ? Boolean(row.text.trim()) : Boolean(row.front.trim() && row.back.trim());
+
+/**
+ * Local copy of the activity's rows. Nothing is written until `save`, so a new
+ * empty row stays on screen and typing does not withdraw a published exercise.
+ */
+function useRows<T extends Pair | Statement>(props: EditorProps, key: 'pairs' | 'statements') {
+  const saved = JSON.stringify(props.activity.content[key] ?? []);
+  const [rows, setRows] = useState<T[]>(() => JSON.parse(saved) as T[]);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setRows(JSON.parse(saved) as T[]);
+    setDirty(false);
+  }, [saved, props.activity.id]);
+
+  function mutate(next: T[]) {
+    setRows(next);
+    setDirty(true);
+  }
+
+  async function save() {
+    setSaving(true);
+    const ok = await props.onChange({ [key]: rows });
+    setSaving(false);
+    if (ok) setDirty(false);
+  }
+
+  const frame = { dirty, saving, onSave: save, incomplete: !rows.every(isComplete) };
+  return { rows, mutate, frame };
+}
 
 // ─── Flashcards editor ───────────────────────────────────────────────────────
 
 export function FlashcardsEditor(props: EditorProps) {
-  const pairs = editorPairs(props.activity);
+  const { rows: pairs, mutate, frame } = useRows<Pair>(props, 'pairs');
   const [revealed, setRevealed] = useState(false);
 
-  function mutate(next: Pair[]) {
-    void props.onChange({ pairs: next });
-  }
   function edit(i: number, patch: Partial<Pair>) {
     mutate(pairs.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
   }
@@ -104,7 +128,7 @@ export function FlashcardsEditor(props: EditorProps) {
   }
 
   return (
-    <EditorFrame {...props} previewLabel="Uczeń odkrywa tył fiszki dotknięciem karty">
+    <EditorFrame {...props} edit={frame} previewLabel="Uczeń odkrywa tył fiszki dotknięciem karty">
       {pairs.map((p, i) => (
         <div key={i} className="rounded-xl border border-stone-200 bg-white p-3">
           <div className="flex items-start gap-2">
@@ -167,17 +191,14 @@ export function FlashcardsEditor(props: EditorProps) {
 // ─── Matching editor ─────────────────────────────────────────────────────────
 
 export function MatchingEditor(props: EditorProps) {
-  const pairs = editorPairs(props.activity);
+  const { rows: pairs, mutate, frame } = useRows<Pair>(props, 'pairs');
 
-  function mutate(next: Pair[]) {
-    void props.onChange({ pairs: next });
-  }
   function edit(i: number, patch: Partial<Pair>) {
     mutate(pairs.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
   }
 
   return (
-    <EditorFrame {...props} previewLabel="Uczniowie widzą kolumny w losowej kolejności i łączą pary dotknięciem">
+    <EditorFrame {...props} edit={frame} previewLabel="Uczniowie widzą kolumny w losowej kolejności i łączą pary dotknięciem">
       {pairs.map((p, i) => (
         <div key={i} className="rounded-xl border border-stone-200 bg-white p-3">
           <div className="flex items-start gap-2">
@@ -213,17 +234,14 @@ export function MatchingEditor(props: EditorProps) {
 // ─── True/False editor ───────────────────────────────────────────────────────
 
 export function TrueFalseEditor(props: EditorProps) {
-  const statements = activityStatements(props.activity) as Statement[];
+  const { rows: statements, mutate, frame } = useRows<Statement>(props, 'statements');
 
-  function mutate(next: Statement[]) {
-    void props.onChange({ statements: next });
-  }
   function edit(i: number, patch: Partial<Statement>) {
     mutate(statements.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
   }
 
   return (
-    <EditorFrame {...props} previewLabel="Uczeń wybiera Prawda lub Fałsz i od razu widzi wyjaśnienie">
+    <EditorFrame {...props} edit={frame} previewLabel="Uczeń wybiera Prawda lub Fałsz i od razu widzi wyjaśnienie">
       {statements.map((s, i) => (
         <div key={i} className="rounded-xl border border-stone-200 bg-white p-3">
           <div className="flex items-start gap-2">
@@ -305,7 +323,7 @@ export function QuizEditor(props: EditorProps) {
                 {current.explanation ? ` — ${current.explanation}` : ''}
               </p>
               {current.options && <p className="mt-1 text-xs text-stone-500">Opcje: {current.options.join(' · ')}</p>}
-              <p className="mt-2 text-xs text-stone-400">Pytania quizu edytujesz w sekcji „Sprawdź wygenerowane ćwiczenia” oraz na liście ćwiczeń poniżej.</p>
+              <p className="mt-2 text-xs text-stone-400">Pytania edytujesz ikoną ołówka na liście „Pytania quizu” powyżej.</p>
             </div>
           )}
         </>
@@ -322,7 +340,12 @@ function EditorFrame({
   onPublishToggle,
   children,
   previewLabel,
-}: Omit<EditorProps, 'onChange' | 'subject'> & { children: React.ReactNode; previewLabel: string }) {
+  edit,
+}: Omit<EditorProps, 'onChange' | 'subject'> & {
+  children: React.ReactNode;
+  previewLabel: string;
+  edit?: { dirty: boolean; saving: boolean; incomplete: boolean; onSave: () => Promise<void> };
+}) {
   const issues = validateActivity(activity);
   const stale = isActivityStale(activity, sourceVersion);
 
@@ -345,7 +368,22 @@ function EditorFrame({
         </ul>
       )}
       <p className="text-xs text-stone-500">{previewLabel}</p>
+      {edit?.dirty && (
+        <p className="text-xs font-semibold text-amber-700">
+          {edit.incomplete ? 'Uzupełnij lub usuń puste pozycje, aby zapisać.' : 'Masz niezapisane zmiany.'}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-t border-brand-100 pt-3">
+        {edit && (
+          <button
+            type="button"
+            onClick={() => void edit.onSave()}
+            disabled={(!edit.dirty && !stale) || edit.incomplete || edit.saving}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl bg-stone-800 px-4 text-sm font-semibold text-white transition hover:bg-stone-900 disabled:opacity-40"
+          >
+            {edit.saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Zapisz zmiany
+          </button>
+        )}
         {activity.status === 'published' ? (
           <button
             type="button"
@@ -358,7 +396,7 @@ function EditorFrame({
           <button
             type="button"
             onClick={() => void onPublishToggle(true)}
-            disabled={issues.length > 0}
+            disabled={issues.length > 0 || edit?.dirty}
             className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
           >
             <CircleCheck className="h-4 w-4" /> Zatwierdź i opublikuj

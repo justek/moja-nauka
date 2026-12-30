@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { computeScore, isCorrectAnswer } from '@/lib/quiz';
+import { computeScore, isCorrectAnswer, prepareQuiz, shuffle } from '@/lib/quiz';
 import { activityPairs, activityStatements, type LearningActivity } from '@/lib/activities';
 import { loadTopicMaterial, type TopicMaterial } from '@/lib/topicData';
 import { SpeakerButton, useTts } from '@/lib/tts';
@@ -30,21 +30,13 @@ import {
 } from '@/lib/ttsSegments';
 import type { Subject } from '@/lib/types';
 
-export function shuffle<T>(list: T[]): T[] {
-  const out = [...list];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 interface QuestionRow {
   id: string;
   type: 'flashcard' | 'mcq';
   prompt: string;
   options: string[] | null;
   correct_answer: string;
+  explanation: string;
 }
 
 export function ActivityHeader({
@@ -291,7 +283,7 @@ export function QuizView({
     (async () => {
       const { data, error } = await supabase
         .from('questions')
-        .select('id, type, prompt, options, correct_answer')
+        .select('id, type, prompt, options, correct_answer, explanation')
         .eq('topic_id', material.topic.id)
         .eq('type', 'mcq')
         .eq('status', 'approved')
@@ -301,7 +293,7 @@ export function QuizView({
         setPhase('error');
         return;
       }
-      const rows = (data ?? []) as QuestionRow[];
+      const rows = prepareQuiz((data ?? []) as QuestionRow[]);
       if (rows.length === 0) {
         setPhase('empty');
         return;
@@ -330,10 +322,12 @@ export function QuizView({
   useEffect(() => () => stop(), [stop]);
 
   function restart() {
+    setQuestions((list) => prepareQuiz(list));
     setIndex(0);
     setAnswers([]);
     setSelected(null);
     setRevealed(false);
+    setPhase('playing');
   }
 
   if (phase === 'loading') {
@@ -511,6 +505,7 @@ export function QuizView({
                       )}
                     </div>
                   )}
+                  {question.explanation && <p className="mt-2 text-sm leading-relaxed">{question.explanation}</p>}
                 </div>
               )}
             </div>
@@ -819,6 +814,7 @@ export function TrueFalseView({
                   ? 'Brawo, poprawna odpowiedź!'
                   : `To ${statement.is_true ? 'prawda' : 'fałsz'}.`}
               </p>
+              {statement.explanation && <p className="mt-2 text-sm leading-relaxed">{statement.explanation}</p>}
             </div>
             {isLast ? (
               <button

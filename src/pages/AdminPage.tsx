@@ -3,7 +3,6 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  ChevronLeft,
   FileText,
   GraduationCap,
   Layers,
@@ -36,6 +35,7 @@ import {
   activityWithResolvedItems,
   buildActivityContent,
   canGenerate,
+  flashcardsWithQuestions,
   isActivityStale,
   suggestActivities,
   validateActivity,
@@ -47,7 +47,9 @@ import { VoiceDiagnosticsPanel } from '@/lib/tts';
 import { StudentPreviewModal, type PreviewRequest } from '@/lib/studentPreview';
 import { type TopicMaterial } from '@/lib/topicData';
 import { Eye } from 'lucide-react';
-import { parseDelimited, parseMaterial } from '@/lib/parse';
+import { parseDelimited, parseMaterial, planItemSync } from '@/lib/parse';
+import { questionKey, validateQuestion } from '@/lib/quiz';
+import { QuestionForm, type QuestionFields } from '@/lib/questionForm';
 import { slugify } from '@/lib/slug';
 import { getEditorSubjectOptions, getSubjectByDbValue } from '@/lib/subjects';
 import {
@@ -162,6 +164,8 @@ export default function AdminPage() {
   const [activeMethod, setActiveMethod] = useState<ActivityType>('flashcards');
   const [generatingFor, setGeneratingFor] = useState<ActivityType | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
+  /** Question being edited: its id, or 'new' for one not saved yet. */
+  const [editingQuestion, setEditingQuestion] = useState<string | null>(null);
 
   // Sign-in form state
   const [email, setEmail] = useState('');
@@ -206,6 +210,7 @@ export default function AdminPage() {
     setItems([]);
     setActivities([]);
     setReview(null);
+    setEditingQuestion(null);
     setNotice(null);
     const [qRes, iRes, aRes] = await Promise.all([
       supabase.from('questions').select('*').eq('topic_id', topic.id).order('position'),
@@ -220,6 +225,7 @@ export default function AdminPage() {
       const mcqCount = (qRes.data as Question[] ?? []).filter((q) => q.type === 'mcq').length;
       const firstWithContent = (['flashcards', 'quiz', 'matching', 'true_false'] as ActivityType[]).find((t) => {
         if (t === 'quiz') return mcqCount > 0;
+        if (t === 'flashcards') return (qRes.data ?? []).length > mcqCount || resolved.some((a) => a.activity_type === t);
         return resolved.some((a) => a.activity_type === t);
       });
       setActiveMethod(firstWithContent ?? 'flashcards');
@@ -270,32 +276,20 @@ export default function AdminPage() {
     // Parse pairs from the source content and sync them into knowledge_items so
     // they appear in the "Pary słówek" list and power matching/flashcards.
     const parsed = parseMaterial(content);
+    let itemsSynced = true;
     if (parsed.items.length > 0) {
-      const existingByFront = new Map(items.map((i) => [i.front.toLowerCase(), i]));
-      const toInsert = parsed.items
-        .map((p, idx) => ({ ...p, position: idx }))
-        .filter((p) => !existingByFront.has(p.front.toLowerCase()));
-      const toDelete = items.filter(
-        (i) => !parsed.items.some((p) => p.front.toLowerCase() === i.front.toLowerCase()),
-      );
-      if (toDelete.length > 0) {
-        await supabase
-          .from('knowledge_items')
-          .delete()
-          .in(
-            'id',
-            toDelete.map((i) => i.id),
-          );
-      }
-      if (toInsert.length > 0) {
-        await supabase.from('knowledge_items').insert(
-          toInsert.map((p) => ({
-            topic_id: saved.id,
-            front: p.front,
-            back: p.back,
-            position: p.position,
-          })),
-        );
+      const stored = await supabase.from('knowledge_items').select('*').eq('topic_id', saved.id).order('position');
+      if (stored.error) {
+        itemsSynced = false;
+      } else {
+        const plan = planItemSync((stored.data ?? []) as KnowledgeItem[], parsed.items);
+        const withTopic = <T,>(rows: T[]) => rows.map((r) => ({ ...r, topic_id: saved.id }));
+        const results = await Promise.all([
+          plan.removeIds.length > 0 && supabase.from('knowledge_items').delete().in('id', plan.removeIds),
+          plan.update.length > 0 && supabase.from('knowledge_items').upsert(withTopic(plan.update)),
+          plan.insert.length > 0 && supabase.from('knowledge_items').insert(withTopic(plan.insert)),
+        ]);
+        itemsSynced = results.every((r) => !r || !r.error);
       }
     }
 
@@ -320,13 +314,17 @@ export default function AdminPage() {
     if (refreshedItems) setItems(refreshedItems as KnowledgeItem[]);
 
     const addedCount = parsed.items.length;
-    setNotice({
-      kind: 'ok',
-      text:
-        addedCount > 0
-          ? `Szkic zapisany. Zaktualizowano pary słówek (${addedCount}).`
-          : 'Szkic zapisany.',
-    });
+    if (!itemsSynced) {
+      setNotice({ kind: 'err', text: 'Temat zapisany, ale nie udało się zaktualizować listy słówek. Zapisz ponownie.' });
+    } else {
+      setNotice({
+        kind: 'ok',
+        text:
+          addedCount > 0
+            ? `Szkic zapisany. Zaktualizowano pary słówek (${addedCount}).`
+            : 'Szkic zapisany.',
+      });
+    }
     await loadTopics();
     return saved;
   }
@@ -379,7 +377,7 @@ export default function AdminPage() {
       const subjectLabel = SUBJECT_LABELS[draft.subject];
       let generated: DraftQuestion[];
       try {
-        generated = await generateQuestions(draft.source_content, subjectLabel, draft.grade);
+        generated = await generateQuestions(draft.source_content, subjectLabel, draft.grade, session?.access_token ?? '');
       } catch (err) {
         if (!isAiNotConfiguredError(err)) throw err;
         if (parsed.items.length === 0) {
@@ -432,28 +430,47 @@ export default function AdminPage() {
     }
   }
 
+  /**
+   * Quiz and flashcards keep their content in the questions table; the activity
+   * row only says whether students see them. Create that row when missing.
+   */
+  async function ensureQuestionActivity(type: 'quiz' | 'flashcards', publish = false): Promise<boolean> {
+    if (!draft.id) return false;
+    if (activities.some((a) => a.activity_type === type)) return true;
+    const { data, error } = await supabase
+      .from('learning_activities')
+      .insert({
+        topic_id: draft.id,
+        activity_type: type,
+        title: ACTIVITY_LABELS[type],
+        content: { mode: 'questions' },
+        is_enabled: publish,
+        status: publish ? 'published' : 'review',
+        source_version: '',
+      })
+      .select()
+      .maybeSingle();
+    if (error || !data) return false;
+    setActivities((list) => [...list, data as LearningActivity]);
+    return true;
+  }
+
+  async function publishFlashcards() {
+    const ok = await ensureQuestionActivity('flashcards', true);
+    setNotice(
+      ok
+        ? { kind: 'ok', text: 'Fiszki są teraz widoczne na stronie tematu.' }
+        : { kind: 'err', text: 'Nie udało się udostępnić fiszek. Spróbuj ponownie.' }
+    );
+  }
+
   async function generateActivity(type: ActivityType) {
     if (!draft.id) return;
     // For quiz and flashcards, AI generation goes through runGeneration (questions table).
     // For matching/true_false, local generation goes through learning_activities.
     if (type === 'quiz' || type === 'flashcards') {
-      // For quiz, ensure the marker activity exists so it shows up in the method panel.
-      if (type === 'quiz' && !activities.find((a) => a.activity_type === 'quiz')) {
-        const { data: marker } = await supabase
-          .from('learning_activities')
-          .insert({
-            topic_id: draft.id,
-            activity_type: 'quiz',
-            title: ACTIVITY_LABELS['quiz'],
-            content: { mode: 'questions' },
-            is_enabled: false,
-            status: 'review',
-            source_version: '',
-          })
-          .select()
-          .maybeSingle();
-        if (marker) setActivities((list) => [...list, marker as LearningActivity]);
-      }
+      // Ensure the marker activity exists so the method can be published.
+      await ensureQuestionActivity(type);
       setGeneratingFor(type);
       await runGeneration(type);
       setGeneratingFor(null);
@@ -519,19 +536,26 @@ export default function AdminPage() {
     setNotice({ kind: 'ok', text: `Utworzono „${ACTIVITY_LABELS[type]}” – sprawdź treść, włącz i opublikuj.` });
   }
 
-  async function updateActivityContent(a: LearningActivity, content: Record<string, unknown>) {
+  async function updateActivityContent(a: LearningActivity, content: Record<string, unknown>): Promise<boolean> {
     const { data, error } = await supabase
       .from('learning_activities')
-      .update({ content, status: 'review', updated_at: new Date().toISOString() })
+      .update({
+        content,
+        status: 'review',
+        // Saving confirms the content against the current material.
+        ...(a.source_version ? { source_version: sourceHash(draft.source_content.trim()) } : {}),
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', a.id)
       .select()
       .maybeSingle();
     if (error || !data) {
       setNotice({ kind: 'err', text: 'Nie udało się zapisać zmian ćwiczenia.' });
-      return;
+      return false;
     }
     setActivities((list) => list.map((item) => (item.id === a.id ? (data as LearningActivity) : item)));
     setNotice({ kind: 'ok', text: 'Zapisano zmiany – ćwiczenie czeka na zatwierdzenie.' });
+    return true;
   }
 
   async function publishActivity(a: LearningActivity, publish: boolean) {
@@ -571,6 +595,8 @@ export default function AdminPage() {
     setActivities((list) => list.map((item) => (item.id === a.id ? (data as LearningActivity) : item)));
   }
 
+  const resolvedActivities = activities.map((a) => flashcardsWithQuestions(a, questions));
+
   // Live preview material built from the textarea content — includes unsaved changes.
   function previewMaterial(): TopicMaterial {
     const parsed = parseMaterial(draft.source_content);
@@ -604,7 +630,7 @@ export default function AdminPage() {
       setPreview({ kind: 'activity', type: 'quiz', activity: QUIZ_PLACEHOLDER_ACTIVITY, material: previewMaterial() });
       return;
     }
-    const existing = activities.find((a) => a.activity_type === type);
+    const existing = resolvedActivities.find((a) => a.activity_type === type);
     if (!existing) {
       setNotice({ kind: 'err', text: 'To ćwiczenie nie jest jeszcze utworzone — najpierw utwórz lub wygeneruj treść.' });
       return;
@@ -656,57 +682,67 @@ export default function AdminPage() {
     setNotice({ kind: 'ok', text: `Utworzono puste ćwiczenie „${ACTIVITY_LABELS[type]}” – dodaj elementy poniżej.` });
   }
 
-  /** Add a single quiz question manually to the questions table. */
-  async function addQuizQuestion() {
-    if (!draft.id) return;
-    const newQ = {
-      topic_id: draft.id,
-      type: 'mcq' as const,
-      prompt: '',
-      options: ['', '', '', ''],
-      correct_answer: '',
-      source_ref: null,
-      explanation: '',
-      status: 'pending' as const,
-      position: questions.length,
-    };
-    const { data, error } = await supabase.from('questions').insert(newQ).select().maybeSingle();
-    if (error || !data) {
-      setNotice({ kind: 'err', text: 'Nie udało się dodać pytania.' });
-      return;
+  /**
+   * Insert questions with ids chosen here, then check they can be read back:
+   * without the 20261230 migration the database hides questions of unpublished
+   * topics even from administrators.
+   */
+  async function insertQuestions(
+    rows: Omit<Question, 'id' | 'topic_id' | 'position'>[],
+    okText = `Zatwierdzono ćwiczenia (${rows.length}).`
+  ): Promise<boolean> {
+    if (!draft.id) return false;
+    const start = Math.max(-1, ...questions.map((q) => q.position)) + 1;
+    const full: Question[] = rows.map((r, i) => ({
+      ...r,
+      id: crypto.randomUUID(),
+      topic_id: draft.id as string,
+      position: start + i,
+    }));
+    const { error } = await supabase.from('questions').insert(full);
+    if (error) {
+      setNotice({ kind: 'err', text: 'Nie udało się zapisać ćwiczeń.' });
+      return false;
     }
-    setQuestions((list) => [...list, data as Question]);
-    setNotice({ kind: 'ok', text: 'Dodano puste pytanie – uzupełnij treść i odpowiedzi.' });
-  }
-
-  /** Add a single flashcard question manually to the questions table. */
-  async function addFlashcardQuestion() {
-    if (!draft.id) return;
-    const newQ = {
-      topic_id: draft.id,
-      type: 'flashcard' as const,
-      prompt: '',
-      options: null,
-      correct_answer: '',
-      source_ref: null,
-      explanation: '',
-      status: 'pending' as const,
-      position: questions.length,
-    };
-    const { data, error } = await supabase.from('questions').insert(newQ).select().maybeSingle();
-    if (error || !data) {
-      setNotice({ kind: 'err', text: 'Nie udało się dodać fiszki.' });
-      return;
+    setQuestions((list) => [...list, ...full]);
+    const { data } = await supabase.from('questions').select('id').in('id', full.map((q) => q.id));
+    if ((data ?? []).length < full.length) {
+      setNotice({
+        kind: 'err',
+        text: 'Ćwiczenia zapisano, ale po ponownym otwarciu nie będzie ich widać na liście, dopóki temat nie zostanie opublikowany. Naprawia to aktualizacja reguł bazy danych.',
+      });
+    } else {
+      setNotice({ kind: 'ok', text: okText });
     }
-    setQuestions((list) => [...list, data as Question]);
+    return true;
   }
 
-  function updateReview(index: number, patch: Partial<DraftQuestion>) {
-    setReview((list) => (list ? list.map((q, i) => (i === index ? { ...q, ...patch } : q)) : list));
-  }
-
-  function removeReview(index: number) {
-    setReview((list) => (list ? list.filter((_, i) => i !== index) : list));
+  async function saveQuestion(existing: Question | null, fields: QuestionFields): Promise<boolean> {
+    const repeated = questions.some((q) => q.id !== existing?.id && questionKey(q) === questionKey(fields));
+    if (repeated) {
+      setNotice({ kind: 'err', text: 'Takie ćwiczenie już istnieje w tym temacie.' });
+      return false;
+    }
+    if (!existing) {
+      const ok = await insertQuestions(
+        [{ ...fields, source_ref: null, status: 'pending' }],
+        'Dodano. Zatwierdź pozycję na liście, aby zobaczyli ją uczniowie.'
+      );
+      if (ok) {
+        await ensureQuestionActivity(fields.type === 'mcq' ? 'quiz' : 'flashcards');
+        setEditingQuestion(null);
+      }
+      return ok;
+    }
+    const { data, error } = await supabase.from('questions').update(fields).eq('id', existing.id).select().maybeSingle();
+    if (error || !data) {
+      setNotice({ kind: 'err', text: 'Nie udało się zapisać zmian. Spróbuj ponownie.' });
+      return false;
+    }
+    setQuestions((list) => list.map((q) => (q.id === existing.id ? (data as Question) : q)));
+    setNotice({ kind: 'ok', text: 'Zapisano zmiany.' });
+    setEditingQuestion(null);
+    return true;
   }
 
   /** When reviews are filtered by method, indices are local to the filtered list. */
@@ -744,45 +780,63 @@ export default function AdminPage() {
       setNotice({ kind: 'err', text: 'Zaznacz przynajmniej jedno ćwiczenie do zatwierdzenia.' });
       return;
     }
-    setSaving(true);
-    const rows = kept.map((q, i) => ({
-      topic_id: draft.id,
-      type: q.type,
-      prompt: q.prompt,
-      options: q.type === 'mcq' ? q.options : null,
-      correct_answer: q.correct_answer,
-      source_ref: q.source_ref,
-      explanation: q.explanation ?? '',
-      status: 'approved' as const,
-      position: questions.length + i,
-    }));
-    const { error } = await supabase.from('questions').insert(rows);
-    setSaving(false);
-    if (error) {
-      setNotice({ kind: 'err', text: 'Nie udało się zapisać ćwiczeń.' });
+    const invalid = kept.find((q) => validateQuestion(q).length > 0);
+    if (invalid) {
+      setNotice({ kind: 'err', text: `„${invalid.prompt || 'Bez treści'}”: ${validateQuestion(invalid)[0]}` });
       return;
+    }
+    const known = new Set(questions.filter((q) => q.status !== 'rejected').map(questionKey));
+    const fresh = kept.filter((q) => {
+      const key = questionKey(q);
+      if (known.has(key)) return false;
+      known.add(key);
+      return true;
+    });
+    if (fresh.length > 0) {
+      setSaving(true);
+      const ok = await insertQuestions(
+        fresh.map((q) => ({
+          type: q.type,
+          prompt: q.prompt.trim(),
+          options: q.type === 'mcq' ? q.options.map((o) => o.trim()) : null,
+          correct_answer: q.correct_answer.trim(),
+          source_ref: q.source_ref,
+          explanation: q.explanation ?? '',
+          status: 'approved' as const,
+        }))
+      );
+      setSaving(false);
+      if (!ok) return;
     }
     const remaining = review.filter((q) => !kept.includes(q));
     setReview(remaining.length > 0 ? remaining : null);
-    setNotice({ kind: 'ok', text: `Zatwierdzono ${rows.length} ćwiczeń.` });
-    await loadDraftDetail({ ...(draft as Topic), id: draft.id });
-    await loadTopics();
+    const skipped = kept.length - fresh.length;
+    if (skipped > 0) {
+      setNotice({ kind: 'ok', text: `Zapisano ćwiczenia: ${fresh.length}. Pominięto powtórki: ${skipped}.` });
+    }
   }
 
   async function setQuestionStatus(q: Question, status: Question['status']) {
+    const issues = validateQuestion(q);
+    if (status === 'approved' && issues.length > 0) {
+      setNotice({ kind: 'err', text: issues[0] });
+      return;
+    }
+    const { data, error } = await supabase.from('questions').update({ status }).eq('id', q.id).select('id');
+    if (error || (data ?? []).length === 0) {
+      setNotice({ kind: 'err', text: 'Nie udało się zmienić statusu ćwiczenia.' });
+      return;
+    }
     setQuestions((list) => list.map((item) => (item.id === q.id ? { ...item, status } : item)));
-    await supabase.from('questions').update({ status }).eq('id', q.id);
-  }
-
-  async function updateQuestion(q: Question, patch: Partial<Question>) {
-    setQuestions((list) => list.map((item) => (item.id === q.id ? { ...item, ...patch } : item)));
-    const { error } = await supabase.from('questions').update(patch).eq('id', q.id);
-    if (error) setNotice({ kind: 'err', text: 'Nie udało się zapisać zmian pytania.' });
   }
 
   async function deleteQuestion(q: Question) {
+    const { data, error } = await supabase.from('questions').delete().eq('id', q.id).select('id');
+    if (error || (data ?? []).length === 0) {
+      setNotice({ kind: 'err', text: 'Nie udało się usunąć ćwiczenia.' });
+      return;
+    }
     setQuestions((list) => list.filter((item) => item.id !== q.id));
-    await supabase.from('questions').delete().eq('id', q.id);
   }
 
   async function deleteItem(item: KnowledgeItem) {
@@ -1136,7 +1190,20 @@ export default function AdminPage() {
           const visibleToStudents = activities.filter((a) => a.status === 'published' && a.is_enabled);
           const methodReview = review?.filter((q) => methodQuestionType(q.type) === activeMethod) ?? [];
           const methodQuestions = activeMethod === 'flashcards' ? flashcardQuestions(questions) : activeMethod === 'quiz' ? quizQuestions(questions) : [];
-          const existing = activities.find((a) => a.activity_type === activeMethod);
+          const existing = resolvedActivities.find((a) => a.activity_type === activeMethod);
+          const approvedFlashcards = flashcardQuestions(questions).filter((q) => q.status === 'approved').length;
+          const seenKeys = new Set<string>();
+          const repeatedIds = new Set(
+            methodQuestions
+              .filter((q) => {
+                if (q.status !== 'approved') return false;
+                const key = questionKey(q);
+                if (seenKeys.has(key)) return true;
+                seenKeys.add(key);
+                return false;
+              })
+              .map((q) => q.id)
+          );
           const state = activityAdminState(existing);
           const style = METHOD_CARD_STYLES[activeMethod];
           const stale = existing ? isActivityStale(existing, currentVersion) : false;
@@ -1165,7 +1232,7 @@ export default function AdminPage() {
               {/* Tab bar */}
               <div className="mb-5 flex flex-wrap gap-2 border-b border-stone-200 pb-3" role="tablist">
                 {EDITABLE_METHODS.map((type) => {
-                  const tabExisting = activities.find((a) => a.activity_type === type);
+                  const tabExisting = resolvedActivities.find((a) => a.activity_type === type);
                   const tabState = activityAdminState(tabExisting);
                   const tabCount = type === 'quiz'
                     ? quizQuestions(questions).filter((q) => q.status === 'approved').length
@@ -1181,7 +1248,7 @@ export default function AdminPage() {
                       key={type}
                       role="tab"
                       aria-selected={isActive}
-                      onClick={() => { setActiveMethod(type); setOpenEditor(null); }}
+                      onClick={() => { setActiveMethod(type); setOpenEditor(null); setEditingQuestion(null); }}
                       className={`flex min-h-[48px] items-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-bold transition ${
                         isActive
                           ? `${tabStyle.card} border-current`
@@ -1252,7 +1319,7 @@ export default function AdminPage() {
                     )}
                     {(activeMethod === 'matching' || activeMethod === 'true_false') && (
                       <button
-                        onClick={() => void ensureActivity(activeMethod)}
+                        onClick={() => (openEditor === activeMethod ? setOpenEditor(null) : void ensureActivity(activeMethod))}
                         className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold text-stone-700 transition hover:bg-stone-50"
                       >
                         {openEditor === activeMethod ? 'Zamknij edytor' : existing ? 'Edytuj' : 'Dodaj ręcznie'}
@@ -1336,6 +1403,8 @@ export default function AdminPage() {
                                       onChange={(e) =>
                                         updateMethodReview(activeMethod, li, {
                                           options: q.options.map((o, i2) => (i2 === oi ? e.target.value : o)),
+                                          // Keep the marked answer in step with its option.
+                                          ...(opt === q.correct_answer ? { correct_answer: e.target.value } : {}),
                                         })
                                       }
                                       placeholder={`Odpowiedź ${oi + 1}`}
@@ -1343,6 +1412,15 @@ export default function AdminPage() {
                                     />
                                   ))}
                               </div>
+                              {q.type === 'mcq' && (
+                                <input
+                                  value={q.explanation ?? ''}
+                                  onChange={(e) => updateMethodReview(activeMethod, li, { explanation: e.target.value })}
+                                  placeholder="Wyjaśnienie dla ucznia (opcjonalnie)"
+                                  aria-label="Wyjaśnienie dla ucznia"
+                                  className="mt-2 min-h-[44px] w-full rounded-lg border border-stone-300 px-3 text-sm text-stone-800 focus:border-brand-500 focus:outline-none"
+                                />
+                              )}
                               {q.source_ref && <p className="mt-2 text-xs text-stone-400">Źródło: {q.source_ref}</p>}
                             </div>
                             <button
@@ -1392,20 +1470,62 @@ export default function AdminPage() {
                         {activeMethod === 'flashcards' ? 'Fiszki' : 'Pytania quizu'} ({methodQuestions.length})
                       </h3>
                       <button
-                        onClick={() => void (activeMethod === 'quiz' ? addQuizQuestion() : addFlashcardQuestion())}
+                        onClick={() => setEditingQuestion('new')}
                         disabled={!draft.id}
                         className="flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 border-dashed border-stone-300 px-3 text-xs font-semibold text-stone-600 transition hover:border-brand-400 hover:text-brand-700 disabled:opacity-40"
                       >
                         <Plus className="h-3.5 w-3.5" /> Dodaj {activeMethod === 'quiz' ? 'pytanie' : 'fiszkę'}
                       </button>
                     </div>
+                    {activeMethod === 'flashcards' && !existing && approvedFlashcards >= 3 && (
+                      <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                        <span className="flex-1">
+                          Zatwierdzone fiszki ({approvedFlashcards}) nie są jeszcze widoczne na stronie tematu.
+                        </span>
+                        <button
+                          onClick={() => void publishFlashcards()}
+                          className="min-h-[44px] rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                        >
+                          Udostępnij uczniom
+                        </button>
+                      </div>
+                    )}
+                    {activeMethod === 'flashcards' && existing && existing.status !== 'published' && (
+                      <button
+                        onClick={() => void publishActivity(existing, true)}
+                        disabled={issues.length > 0}
+                        title={issues[0]}
+                        className="mb-3 flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <CircleCheck className="h-4 w-4" /> Opublikuj fiszki
+                      </button>
+                    )}
+                    {editingQuestion === 'new' && (
+                      <div className="mb-3">
+                        <QuestionForm
+                          key={activeMethod}
+                          type={activeMethod === 'quiz' ? 'mcq' : 'flashcard'}
+                          onSave={(fields) => saveQuestion(null, fields)}
+                          onCancel={() => setEditingQuestion(null)}
+                        />
+                      </div>
+                    )}
                     {methodQuestions.length === 0 ? (
                       <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">
                         Brak {activeMethod === 'quiz' ? 'pytań' : 'fiszek'}. Wygeneruj je powyżej lub dodaj ręcznie.
                       </p>
                     ) : (
                       <ul className="space-y-2">
-                        {methodQuestions.map((q) => (
+                        {methodQuestions.map((q) => editingQuestion === q.id ? (
+                          <li key={q.id}>
+                            <QuestionForm
+                              type={q.type}
+                              question={q}
+                              onSave={(fields) => saveQuestion(q, fields)}
+                              onCancel={() => setEditingQuestion(null)}
+                            />
+                          </li>
+                        ) : (
                           <li key={q.id} className="flex items-start gap-3 rounded-xl border border-stone-200 p-3">
                             <div className="flex-1">
                               <span
@@ -1419,6 +1539,11 @@ export default function AdminPage() {
                               >
                                 {q.status === 'approved' ? 'Zatwierdzone' : q.status === 'rejected' ? 'Odrzucone' : 'Oczekuje'}
                               </span>
+                              {repeatedIds.has(q.id) && (
+                                <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                                  Powtórka – uczeń jej nie zobaczy
+                                </span>
+                              )}
                               <p className="mt-1.5 text-sm font-semibold text-stone-800">
                                 {q.prompt} {q.type === 'flashcard' ? `→ ${q.correct_answer}` : ''}
                               </p>
@@ -1428,9 +1553,17 @@ export default function AdminPage() {
                                   <span className="font-semibold text-emerald-700">{q.correct_answer}</span>
                                 </p>
                               )}
+                              {q.explanation && <p className="mt-1 text-xs text-stone-500">Wyjaśnienie: {q.explanation}</p>}
                               {q.source_ref && <p className="mt-1 text-xs text-stone-400">Źródło: {q.source_ref}</p>}
                             </div>
                             <div className="flex gap-1">
+                              <button
+                                onClick={() => setEditingQuestion(q.id)}
+                                aria-label="Edytuj"
+                                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-stone-600 transition hover:bg-stone-100"
+                              >
+                                <Pencil className="h-5 w-5" />
+                              </button>
                               {q.status !== 'approved' && (
                                 <button
                                   onClick={() => void setQuestionStatus(q, 'approved')}

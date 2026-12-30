@@ -1,5 +1,7 @@
 // AI exercise generator. Runs server-side so the model API key never
 // reaches the browser. Requires the OPENAI_API_KEY edge function secret.
+// Only administrators may call it: the public (anon) key also passes the
+// platform's JWT check, so the caller's role is verified here.
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
@@ -21,7 +23,23 @@ ZASADY ABSOLUTNE:
 4. Dla notatek (tekstów niebędących parami słów) twórz pytania zamknięte sprawdzające zrozumienie treści.
 5. W polu source_ref podaj fragment materiału źródłowego, z którego pochodzi ćwiczenie.
 6. Język polski w poleceniach, dostosowany do dziecka w klasie 1-3.
-7. Odpowiadaj WYŁĄCZNIE poprawnym JSON-em: {"questions":[{"type":"flashcard"|"mcq","prompt":"...","options":["...","...","...","..."],"correct_answer":"...","source_ref":"..."}]}. Dla fiszek options = [].`;
+7. Odpowiadaj WYŁĄCZNIE poprawnym JSON-em: {"questions":[{"type":"flashcard"|"mcq","prompt":"...","options":["...","...","...","..."],"correct_answer":"...","source_ref":"...","explanation":"..."}]}. Dla fiszek options = [] i explanation = "".
+8. W polu explanation każdego pytania zamkniętego napisz jedno krótkie, proste zdanie wyjaśniające dziecku, dlaczego odpowiedź jest poprawna - tylko na podstawie materiału.
+9. Nie powtarzaj pytań: każde pytanie musi sprawdzać co innego.`;
+
+/** Ask the database, with the caller's own token, whether they are an admin. */
+async function isAdmin(req: Request): Promise<boolean> {
+  const authorization = req.headers.get("Authorization");
+  const url = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!authorization || !url || !anonKey) return false;
+  const res = await fetch(`${url}/rest/v1/rpc/is_admin`, {
+    method: "POST",
+    headers: { Authorization: authorization, apikey: anonKey, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return res.ok && (await res.json()) === true;
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -29,6 +47,10 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    if (!(await isAdmin(req))) {
+      return json({ error: "Generowanie ćwiczeń wymaga zalogowania na konto administratora." }, 403);
+    }
+
     const apiKey = Deno.env.get("OPENAI_API_KEY");
     if (!apiKey) {
       return json(
@@ -122,6 +144,7 @@ function sanitizeQuestions(parsed: unknown, source: string): unknown[] {
   const sourceLower = source.toLowerCase();
 
   const out: unknown[] = [];
+  const seen = new Set<string>();
   for (const q of list) {
     if (!q || typeof q !== "object") continue;
     const obj = q as Record<string, unknown>;
@@ -129,6 +152,9 @@ function sanitizeQuestions(parsed: unknown, source: string): unknown[] {
     const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
     const correct = typeof obj.correct_answer === "string" ? obj.correct_answer.trim() : "";
     if (!type || !prompt || !correct) continue;
+
+    const key = JSON.stringify([type, prompt.toLowerCase(), correct.toLowerCase()]);
+    if (seen.has(key)) continue;
 
     let options: string[] = [];
     if (type === "mcq") {
@@ -144,7 +170,10 @@ function sanitizeQuestions(parsed: unknown, source: string): unknown[] {
     const ref = typeof obj.source_ref === "string" ? obj.source_ref.trim() : "";
     const sourceRef = ref && sourceLower.includes(ref.toLowerCase().slice(0, 60)) ? ref : null;
 
-    out.push({ type, prompt, options, correct_answer: correct, source_ref: sourceRef });
+    const explanation = typeof obj.explanation === "string" ? obj.explanation.trim().slice(0, 300) : "";
+
+    seen.add(key);
+    out.push({ type, prompt, options, correct_answer: correct, source_ref: sourceRef, explanation });
   }
   return out.slice(0, 60);
 }

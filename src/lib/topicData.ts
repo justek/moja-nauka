@@ -3,15 +3,16 @@
 
 import { supabase } from '@/lib/supabase';
 import {
-  activityPairs,
   activityStatements,
   activityWithResolvedItems,
   countValidPairs,
+  flashcardsWithQuestions,
   isValidActivityContent,
   type ActivityType,
   type LearningActivity,
 } from '@/lib/activities';
-import type { Topic } from '@/lib/types';
+import { uniqueQuestions } from '@/lib/quiz';
+import type { Question, Topic } from '@/lib/types';
 
 export interface TopicMaterial {
   topic: Topic;
@@ -45,7 +46,12 @@ export async function loadTopicMaterial(topicSlug: string): Promise<LoadResult> 
       .eq('topic_id', topic.id)
       .eq('status', 'published')
       .eq('is_enabled', true),
-    supabase.from('questions').select('id', { count: 'exact', head: true }).eq('topic_id', topic.id).eq('status', 'approved'),
+    supabase
+      .from('questions')
+      .select('type, prompt, correct_answer')
+      .eq('topic_id', topic.id)
+      .eq('status', 'approved')
+      .order('position'),
   ]);
   if (pairRes.error || actRes.error || qRes.error) return { error: 'error' };
 
@@ -55,6 +61,11 @@ export async function loadTopicMaterial(topicSlug: string): Promise<LoadResult> 
     back: p.back,
   }));
 
+  const questions = uniqueQuestions(
+    (qRes.data ?? []) as Pick<Question, 'type' | 'prompt' | 'correct_answer'>[]
+  );
+  const quizCount = questions.filter((q) => q.type === 'mcq').length;
+
   const paragraphs = topic.source_content
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -62,10 +73,10 @@ export async function loadTopicMaterial(topicSlug: string): Promise<LoadResult> 
 
   // Older generated activities reference knowledge_items by id — resolve them.
   const activities = ((actRes.data ?? []) as LearningActivity[])
-    .map((a) => activityWithResolvedItems(a, pairs))
+    .map((a) => flashcardsWithQuestions(activityWithResolvedItems(a, pairs), questions))
     .filter((a) => {
       if (!isDisplayableType(a.activity_type)) return false;
-      if (a.activity_type === 'quiz') return (qRes.count ?? 0) > 0;
+      if (a.activity_type === 'quiz') return quizCount > 0;
       return isValidActivityContent(a);
     });
 
@@ -74,7 +85,7 @@ export async function loadTopicMaterial(topicSlug: string): Promise<LoadResult> 
       topic,
       pairs,
       paragraphs,
-      quizCount: qRes.count ?? 0,
+      quizCount,
       activities,
     },
   };

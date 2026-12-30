@@ -11,18 +11,30 @@ export interface ParseResult {
   notes: string;
 }
 
-function isLikelyVocabularyRow(line: string): boolean {
-  // e.g. "ball - piłka", "ball – piłka", "ball = piłka", "ball: piłka"
-  const sep = line.search(/\s[-–—=:]\s|\t/);
-  if (sep < 0) return false;
-  const front = line.slice(0, sep).trim();
-  const back = line.slice(sep + 1).trim();
-  return front.length > 0 && back.length > 0;
+// Tried in order: a separator with spaces on both sides ("ball - piłka") wins
+// over a tab, then over a dash with a space on one side only ("doll- lalka",
+// "watch –zegarek"). Dashes inside words ("T-shirt") and negative numbers
+// ("bywa -5 stopni") are not separators.
+const PAIR_PATTERNS = [
+  /^(.+?)\s+[-–—=:]\s+(.+)$/,
+  /^(.+?)\t(.+)$/,
+  /^(.*?[\p{L}\p{N})!?.])(?:[-–—]\s+|\s+[-–—](?![\d\s]))(.+)$/u,
+];
+
+function parsePair(line: string): ParsedItem | null {
+  for (const pattern of PAIR_PATTERNS) {
+    const m = line.match(pattern);
+    const front = m?.[1].trim();
+    const back = m?.[2].trim();
+    if (front && back) return { front, back };
+  }
+  return null;
 }
 
 /**
  * Split source material into structured pairs and unstructured notes.
- * Pairs use " - ", " – ", " = ", " : " or tab separators; every other
+ * Pairs use " - ", " – ", " = ", " : " or tab separators (a dash may miss the
+ * space on one side); every other
  * non-empty line stays in `notes` so AI never sees dropped context.
  */
 export function parseMaterial(raw: string): ParseResult {
@@ -33,19 +45,48 @@ export function parseMaterial(raw: string): ParseResult {
     const line = rawLine.trim();
     if (!line) continue;
 
-    const sepMatch = line.match(/^(.+?)\s+[-–—=:]\s+(.+)$|^(.+?)\t(.+)$/);
-    if (sepMatch && isLikelyVocabularyRow(line)) {
-      const front = (sepMatch[1] ?? sepMatch[3]).trim();
-      const back = (sepMatch[2] ?? sepMatch[4]).trim();
-      if (front && back) {
-        items.push({ front, back });
-        continue;
-      }
-    }
-    noteLines.push(line);
+    const pair = parsePair(line);
+    if (pair) items.push(pair);
+    else noteLines.push(line);
   }
 
   return { items, notes: noteLines.join('\n') };
+}
+
+export interface ItemSyncPlan {
+  /** Rows to write: new pairs without an id, changed pairs with their id. */
+  insert: (ParsedItem & { position: number })[];
+  update: (ParsedItem & { id: string; position: number })[];
+  removeIds: string[];
+}
+
+/** Compare stored word pairs with the material so the stored list mirrors it. */
+export function planItemSync(
+  existing: (ParsedItem & { id: string; position: number })[],
+  parsed: ParsedItem[]
+): ItemSyncPlan {
+  const key = (s: string) => s.trim().toLowerCase();
+  const stored = new Map<string, (typeof existing)[number]>();
+  const removeIds: string[] = [];
+  for (const item of existing) {
+    if (stored.has(key(item.front))) removeIds.push(item.id);
+    else stored.set(key(item.front), item);
+  }
+
+  const plan: ItemSyncPlan = { insert: [], update: [], removeIds };
+  const seen = new Set<string>();
+  for (const { front, back } of parsed) {
+    if (seen.has(key(front))) continue;
+    const position = seen.size;
+    seen.add(key(front));
+    const old = stored.get(key(front));
+    if (!old) plan.insert.push({ front, back, position });
+    else if (old.front !== front || old.back !== back || old.position !== position) {
+      plan.update.push({ id: old.id, front, back, position });
+    }
+  }
+  for (const [k, item] of stored) if (!seen.has(k)) removeIds.push(item.id);
+  return plan;
 }
 
 /**

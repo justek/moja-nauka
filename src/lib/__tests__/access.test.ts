@@ -20,7 +20,7 @@ const publicReadTopic = (row: Row, uid: string | null, adminId: string) =>
   Boolean(row.is_published) || isAdmin(uid, adminId);
 
 const publicReadQuestion = (row: Row, uid: string | null, adminId: string) =>
-  Boolean(row.topic_is_published) && (row.status === 'approved' || isAdmin(uid, adminId));
+  isAdmin(uid, adminId) || (Boolean(row.topic_is_published) && row.status === 'approved');
 
 const canWrite = (uid: string | null, adminId: string) => isAdmin(uid, adminId);
 
@@ -63,6 +63,12 @@ describe('question read access', () => {
     expect(
       publicReadQuestion({ topic_is_published: false, status: 'approved' }, null, adminId)
     ).toBe(false);
+  });
+
+  it('lets the admin see questions of an unpublished topic', () => {
+    expect(
+      publicReadQuestion({ topic_is_published: false, status: 'pending' }, adminId, adminId)
+    ).toBe(true);
   });
 
   it('lets the admin see pending questions of a published topic', () => {

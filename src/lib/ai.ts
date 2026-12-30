@@ -1,16 +1,19 @@
+import { shuffle } from './quiz';
 import type { DraftQuestion, Subject } from './types';
 
 const EDGE_FUNCTION_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-questions`;
 
 /**
  * Call the server-side AI generator. The API key lives only in the edge
- * function's secrets — the browser never sees it.
+ * function's secrets — the browser never sees it. The function accepts only
+ * administrators, so the signed-in user's token is sent, not the public key.
  * Throws with a Polish message on failure. Never invents mock data silently.
  */
 export async function generateQuestions(
   sourceContent: string,
   subjectLabel: string,
-  grade: number
+  grade: number,
+  accessToken: string
 ): Promise<DraftQuestion[]> {
   let response: Response;
   try {
@@ -18,7 +21,7 @@ export async function generateQuestions(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({ sourceContent, subjectLabel, grade }),
     });
@@ -73,10 +76,9 @@ export function generateLocalQuestions(pairs: { front: string; back: string }[])
   }
   if (pairs.length >= 3) {
     for (const { front, back } of pairs) {
-      const distractors = pairs
-        .filter((p) => p.back.toLowerCase() !== back.toLowerCase())
-        .map((p) => p.back)
-        .slice(0, 3);
+      const others = new Map(pairs.map((p) => [p.back.toLowerCase(), p.back]));
+      others.delete(back.toLowerCase());
+      const distractors = shuffle([...others.values()]).slice(0, 3);
       if (distractors.length < 3) continue;
       const options = shuffle([back, ...distractors]);
       out.push({
@@ -89,15 +91,6 @@ export function generateLocalQuestions(pairs: { front: string; back: string }[])
         explanation: `„${front}” oznacza „${back}”.`,
       });
     }
-  }
-  return out;
-}
-
-function shuffle<T>(list: T[]): T[] {
-  const out = [...list];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
 }
